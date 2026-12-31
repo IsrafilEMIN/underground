@@ -25,7 +25,7 @@ proof_ssh_base_args() {
 
 ssh_close() {
   if (( ssh_master_open )); then
-    "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -O exit "$account_name@127.0.0.1" >/dev/null 2>&1 || true
+    "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -O exit "$account_name@127.0.0.1" </dev/null >/dev/null 2>&1 || true
     ssh_master_open=0
   fi
 }
@@ -47,7 +47,7 @@ ssh_init() {
   chmod 600 "$work/known_hosts" || die "cannot protect the known_hosts copy"
   proof_ssh_base_args "$ssh_key" "$work/known_hosts" "$work/ssh.sock"
   ssh_base=("${PROOF_SSH_BASE[@]}")
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o BatchMode=yes "$account_name@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
+  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o BatchMode=yes "$account_name@127.0.0.1" /usr/bin/true </dev/null >/dev/null 2>&1 || rc=$?
   if (( rc != 0 )); then
     if [[ -t 0 ]]; then
       printf 'SSH login as %s needs your key passphrase; type it once:\n' "$account_name"

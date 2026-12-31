@@ -13,11 +13,49 @@ source "$tests/proof-lib/result.bash" || { printf 'prove-final: cannot read proo
 launch_cases=(C09.18 C09.19 C09.20 C09.21 C09.22 C09.23 C09.24 C10.12 C10.14 C10.15 C10.16 C10.20)
 serve_cases=(C11.01 C11.02 C11.15 C11.16)
 
+proof_usage() {
+  printf 'usage: /bin/bash tests/prove-final --installed [--from <step>]\n' >&2
+}
+
 proof_main() {
-  local work config id token
-  if (( $# != 1 )) || [[ $1 != --installed ]]; then
-    printf 'usage: /bin/bash tests/prove-final --installed\n' >&2
-    return 64
+  local work config id token installed=0 from='' from_idx=0 i key
+  local launch_in_scope=0 serve_in_scope=0
+  local -a steps=(tools C04.04 C04.38 C06.02 C06.14 C06.83 services \
+    C09.18 C09.19 C09.20 C09.21 C09.22 C09.23 C09.24 C10.12 C10.14 C10.15 C10.16 C10.20 \
+    C11.01 C11.02 C11.15 C11.16 recovery)
+  while (($#)); do
+    case $1 in
+      --installed)
+        if (( installed != 0 )); then proof_usage; return 64; fi
+        installed=1
+        shift ;;
+      --from)
+        if (($# < 2)) || [[ -z ${2:-} || $2 == --* || -n $from ]]; then proof_usage; return 64; fi
+        from=$2
+        shift 2 ;;
+      --from=*)
+        if [[ -z ${1#--from=} || -n $from ]]; then proof_usage; return 64; fi
+        from=${1#--from=}
+        shift ;;
+      *) proof_usage; return 64 ;;
+    esac
+  done
+  if (( installed == 0 )); then proof_usage; return 64; fi
+  if [[ -n $from ]]; then
+    case $from in
+      staging) from=C04.04 ;;
+      launchd) from=C09.18 ;;
+      serve) from=C11.01 ;;
+    esac
+    from_idx=-1
+    for ((i=0; i<${#steps[@]}; i++)); do
+      if [[ ${steps[i]} == "$from" ]]; then from_idx=$i; fi
+    done
+    if (( from_idx < 0 )); then
+      printf 'unknown --from step: %s\n' "$from" >&2
+      proof_usage
+      return 64
+    fi
   fi
   [[ $(uname -s) == Darwin && $EUID != 0 ]] || { echo 'use the Mac owner account' >&2; return 77; }
   /usr/bin/ruby -ryaml - "$repo" <<'RUBY'
@@ -31,20 +69,41 @@ RUBY
   config=$work/proof-host.yml
   cp "$repo/core/example-config.yml" "$config"
   printf 'Private results: %s\n' "$work"
-  for id in "${launch_cases[@]}"; do /bin/bash "$drivers/launchd-driver.sh" --check --case "$id" --config "$config"; done
-  for id in "${serve_cases[@]}"; do /bin/bash "$drivers/serve-driver.sh" --check --case "$id" --config "$config"; done
-  proof_step tools PASS /bin/bash "$tests/prove-tools" --config "$config"
-  token=${work##*.}
-  for id in C04.04 C04.38; do
-    proof_step "$id" "PASS $id" sudo /bin/bash -p "$drivers/validator-staging-identity.bash" --case "$id"
+  for ((i=from_idx; i<${#steps[@]}; i++)); do
+    case ${steps[i]} in
+      C09.*|C10.*) launch_in_scope=1 ;;
+      C11.*) serve_in_scope=1 ;;
+    esac
   done
-  proof_step C06.02 'PASS C06.02' sudo /bin/bash -p "$drivers/c06-stage-identity.sh" --scratch-root "/private/tmp/ug-identity-$token"
-  proof_step C06.14 'PASS C06.14' sudo /bin/bash -p "$drivers/c06-stage-read-denied.sh" --scratch-root "/private/tmp/ug-read-$token"
-  proof_step C06.83 'PASS C06.83' sudo /bin/bash -p "$drivers/c06-self-update-denied.sh" --prepare --scratch-root "/private/tmp/ug-update-$token" --agent underground
-  proof_step services PASS /bin/bash "$tests/prove-services" --config "$config" --serve
-  for id in "${launch_cases[@]}"; do proof_step "$id" "PASS $id" /bin/bash "$drivers/launchd-driver.sh" --case "$id" --config "$config"; done
-  for id in "${serve_cases[@]}"; do proof_step "$id" "PASS $id" /bin/bash "$drivers/serve-driver.sh" --case "$id" --config "$config"; done
-  proof_step recovery PASS /bin/bash "$tests/prove-recovery" --config "$config"
+  if (( launch_in_scope )); then
+    for id in "${launch_cases[@]}"; do /bin/bash "$drivers/launchd-driver.sh" --check --case "$id" --config "$config"; done
+  fi
+  if (( serve_in_scope )); then
+    for id in "${serve_cases[@]}"; do /bin/bash "$drivers/serve-driver.sh" --check --case "$id" --config "$config"; done
+  fi
+  token=${work##*.}
+  for ((i=from_idx; i<${#steps[@]}; i++)); do
+    key=${steps[i]}
+    case $key in
+      tools) proof_step tools PASS /bin/bash "$tests/prove-tools" --config "$config" ;;
+      C04.04|C04.38)
+        proof_step "$key" "PASS $key" sudo /bin/bash -p "$drivers/validator-staging-identity.bash" --case "$key" ;;
+      C06.02)
+        proof_step C06.02 'PASS C06.02' sudo /bin/bash -p "$drivers/c06-stage-identity.sh" --scratch-root "/private/tmp/ug-identity-$token" ;;
+      C06.14)
+        proof_step C06.14 'PASS C06.14' sudo /bin/bash -p "$drivers/c06-stage-read-denied.sh" --scratch-root "/private/tmp/ug-read-$token" ;;
+      C06.83)
+        proof_step C06.83 'PASS C06.83' sudo /bin/bash -p "$drivers/c06-self-update-denied.sh" --prepare --scratch-root "/private/tmp/ug-update-$token" --agent underground ;;
+      services)
+        proof_step services PASS /bin/bash "$tests/prove-services" --config "$config" --serve ;;
+      C09.*|C10.*)
+        proof_step "$key" "PASS $key" /bin/bash "$drivers/launchd-driver.sh" --case "$key" --config "$config" ;;
+      C11.*)
+        proof_step "$key" "PASS $key" /bin/bash "$drivers/serve-driver.sh" --case "$key" --config "$config" ;;
+      recovery)
+        proof_step recovery PASS /bin/bash "$tests/prove-recovery" --config "$config" ;;
+    esac
+  done
   printf 'PASS installed proofs only. Results: %s/results.tsv\n' "$work"
 }
 

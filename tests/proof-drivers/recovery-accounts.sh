@@ -40,11 +40,32 @@ for login in "$owner" underground ugagent; do
 done
 work=$(mktemp -d /private/tmp/ug-c08.XXXXXXXX) || die 'cannot make a temporary proof root'
 live=
+created_parents=()
 cleanup() {
-  if [[ -n $live ]]; then
-    as_user underground rm -rf -- "$live" || die 'cannot remove the temporary proof data'
+  local rc=$? bad=0 out='' rm_rc=0 i
+  trap - EXIT INT TERM HUP
+  if [[ -n ${live:-} ]]; then
+    out=$(as_user underground /bin/rm -rf -- "$live" 2>&1) || rm_rc=$?
+    if (( rm_rc != 0 )); then
+      printf 'FAIL %s: cannot remove the temporary proof data (exit %s): %s\n' \
+        "$case_id" "$rm_rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
+      bad=1
+    fi
   fi
-  rm -rf -- "$work" || die 'cannot remove the temporary proof root'
+  if (( ${#created_parents[@]} > 0 )); then
+    for ((i=${#created_parents[@]}-1; i>=0; i--)); do
+      as_user underground /bin/rmdir -- "${created_parents[i]}" 2>/dev/null || true
+    done
+  fi
+  rm_rc=0
+  out=$(/bin/rm -rf -- "$work" 2>&1) || rm_rc=$?
+  if (( rm_rc != 0 )); then
+    printf 'FAIL %s: cannot remove the temporary proof root (exit %s): %s\n' \
+      "$case_id" "$rm_rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
+    bad=1
+  fi
+  if (( rc == 0 && bad != 0 )); then rc=1; fi
+  exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -63,19 +84,38 @@ ln -s "$commit" "$root/config/current"
 tool=c08proof
 if [[ $case_id == C08.55 || $case_id == C08.85 ]]; then
   base=/Users/underground/.local/state/ug-data
-  /usr/bin/ruby -retc -e '
+  parent_rc=0
+  parent_out=''
+  parent_out=$(as_user underground /usr/bin/ruby -retc -e '
     user = Etc.getpwnam("underground")
     abort unless user.dir == "/Users/underground"
-    path = ARGV.fetch(0)
-    loop do
-      s = File.lstat(path)
-      abort unless s.directory? && s.uid == user.uid && (s.mode & 022).zero? && File.realpath(path) == path
-      break if path == user.dir
-      path = File.dirname(path)
+    base = ARGV.fetch(0)
+    abort unless base == "/Users/underground/.local/state/ug-data"
+    cur = user.dir
+    s = File.lstat(cur)
+    abort unless s.directory? && !s.symlink? && s.uid == user.uid &&
+                 (s.mode & 0o022).zero? && File.realpath(cur) == cur
+    base.sub("/Users/underground/", "").split("/").each do |part|
+      cur = File.join(cur, part)
+      begin
+        s = File.lstat(cur)
+        abort unless s.directory? && !s.symlink? && s.uid == user.uid &&
+                     (s.mode & 0o022).zero? && File.realpath(cur) == cur
+      rescue Errno::ENOENT
+        Dir.mkdir(cur, 0o700)
+        File.chmod(0o700, cur)
+        puts cur
+      end
     end
-  ' "$base" || skip 'requires existing private underground .local/state/ug-data with no redirects'
+  ' "$base" 2>&1) || parent_rc=$?
+  if (( parent_rc != 0 )); then
+    skip "cannot prepare a private underground .local/state/ug-data without redirects (exit $parent_rc): $parent_out"
+  fi
+  while IFS= read -r line; do
+    if [[ -n $line ]]; then created_parents+=("$line"); fi
+  done <<<"$parent_out"
   tool=c08proof-$(uuidgen | tr 'A-Z' 'a-z')
-  as_user underground mkdir -m 700 "$base/$tool" || die 'cannot create temporary tool data'
+  as_user underground /bin/mkdir -m 700 "$base/$tool" || die 'cannot create temporary tool data'
   live=$base/$tool
   rel=.local/state/ug-data/$tool/sessions
   as_user underground mkdir "$live/sessions"

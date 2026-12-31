@@ -8,10 +8,12 @@ case_name=C06.02
 proof_name=start_test_is_isolated_staging_identity
 trigger='sudo tests/proof-drivers/c06-stage-identity.sh --scratch-root /private/tmp/c06-identity-new'
 
+c06_script=${BASH_SOURCE[0]}
+[[ $c06_script == */* ]] || c06_script=./$c06_script
 # shellcheck source=tests/proof-lib/drivers.bash
-source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+source "${c06_script%/*}/../proof-lib/drivers.bash" || exit 70
 # shellcheck source=tests/proof-lib/c06.bash
-source "${BASH_SOURCE[0]%/*}/../proof-lib/c06.bash" || exit 70
+source "${c06_script%/*}/../proof-lib/c06.bash" || exit 70
 usage() {
   printf 'usage: c06-stage-identity.sh --scratch-root /private/tmp/NEW_DIR\n' >&2
 }
@@ -93,7 +95,7 @@ ins_stage_user=_ugstage
 ins_stage_uid=$stage_uid
 ins_uid=0
 ins_fail_at start start-test-failed 'fix the release or test' none
-ins_timeout_bin=$(command -v timeout)
+ins_timeout_bin=$timeout_bin
 
 ins_lock_down "$stage_copy" || die 'ins_lock_down failed on the staged copy'
 
@@ -103,13 +105,19 @@ smoke_rc=0
   ins_smoke_test "$stage_copy"
 ) >"$scratch/smoke.out" 2>"$scratch/smoke.err" || smoke_rc=$?
 if (( smoke_rc != 0 )); then
-  smoke_err=$(<"$scratch/smoke.err")
+  smoke_err=$(/usr/bin/tail -n 20 "$scratch/smoke.err")
   die "ins_smoke_test failed with exit $smoke_rc${smoke_err:+: $smoke_err}"
 fi
 [[ ! -s $scratch/smoke.out ]] || die 'ins_smoke_test wrote unexpected stdout'
 
 identity=$observer/identity
-sudo -n -u _ugstage /bin/dd if="$observer/raw" bs=4096 count=1 >"$identity" 2>/dev/null || die 'cannot collect observer identity'
+identity_err=$scratch/identity.err
+dd_rc=0
+sudo -n -u _ugstage /bin/dd if="$observer/raw" bs=4096 count=1 >"$identity" 2>"$identity_err" || dd_rc=$?
+if (( dd_rc != 0 )); then
+  dd_err=$(/usr/bin/tail -n 20 "$identity_err")
+  die "cannot collect observer identity (exit $dd_rc)${dd_err:+: $dd_err}"
+fi
 
 ruid=''
 euid=''

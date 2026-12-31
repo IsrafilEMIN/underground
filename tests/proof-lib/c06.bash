@@ -1,9 +1,14 @@
 # shellcheck shell=bash
 
 cleanup() {
-  local rc=$?
+  local rc=$? rm_rc=0 rm_err=''
   if [[ -n ${scratch:-} && ( -e $scratch || -L $scratch ) ]]; then
-    rm -rf -- "$scratch" || rc=1
+    rm_err=$(/bin/rm -rf -- "$scratch" 2>&1) || rm_rc=$?
+    if (( rm_rc != 0 )); then
+      printf 'cleanup: cannot remove scratch root %s (exit %s): %s\n' \
+        "$scratch" "$rm_rc" "$(printf '%s\n' "$rm_err" | /usr/bin/tail -n 20)" >&2
+      if (( rc == 0 )); then rc=1; fi
+    fi
   fi
   exit "$rc"
 }
@@ -49,7 +54,7 @@ c06_require_stage_uid() {
 c06_require_stage_group() {
   stage_gid=$(id -g _ugstage 2>/dev/null || true)
   [[ $stage_gid =~ ^[0-9]+$ ]] || skip 'cannot resolve the _ugstage group'
-  stage_check=$(sudo -n -u _ugstage -- /usr/bin/id -u 2>/dev/null || true)
+  stage_check=$(sudo -n -u _ugstage -- /usr/bin/id -u 2>&1 || true)
   [[ $stage_check == "$stage_uid" ]] ||
     skip "sudo -n -u _ugstage must work without a password and return uid $stage_uid (got '${stage_check:-none}')"
 }

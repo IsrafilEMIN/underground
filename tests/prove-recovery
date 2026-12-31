@@ -64,6 +64,9 @@ PR_AGENT_DATA=''
 PR_AGENT_DATA_CREATED=0
 PR_CONFIG_STAGE=''
 PR_STAGE=''
+PR_PROOF_TOTAL=0
+PR_FAIL_COUNT=0
+PR_FAIL_SUMMARIES=()
 
 pr_die() {
   die "$@"
@@ -135,7 +138,7 @@ pr_parse_args() {
 
 pr_bin_allowed() {
   case ${1:-} in
-    /bin/cp|/bin/chmod|/bin/chown|/bin/mkdir|/bin/ln|/bin/rm|/bin/rmdir|\
+    /bin/cp|/bin/chmod|/usr/sbin/chown|/bin/mkdir|/bin/ln|/bin/rm|/bin/rmdir|\
     /usr/bin/mktemp|/usr/bin/stat|/usr/bin/find|/bin/cat|/usr/bin/tar|\
     /opt/underground/bin/ug-recover|/opt/underground/bin/ug-tools)
       return 0
@@ -1106,8 +1109,12 @@ pr_check_installed_recovery() {
 }
 
 pr_copy_root_file() {
-  local src=$1 dest=$2
-  pr_sudo /bin/cat "$src" >"$dest" || return 1
+  local src=$1 dest=$2 rc=0
+  pr_sudo /bin/cat "$src" >"$dest" || rc=$?
+  if (( rc != 0 )); then
+    printf 'cannot read %s (exit %s)\n' "$src" "$rc" >&2
+    return "$rc"
+  fi
 }
 
 pr_clear_account_tree() {
@@ -1144,17 +1151,19 @@ pr_cleanup_proof_root() {
   }
   if [[ -n ${PR_TOOL:-} ]]; then
     for p in "$root/seed" "$root/verify-copy"; do
-      if pr_agent_run "$account_name" /usr/bin/stat -f '%u' -- "$p" >/dev/null 2>&1; then
-        pr_agent_run "$account_name" /bin/rm -rf -- "$p" 2>/dev/null || true
-        pr_sudo_n /bin/rmdir -- "$p" 2>/dev/null || true
-      fi
+      [[ -e $p || -L $p ]] || continue
+      pr_sudo_n /bin/rm -rf -- "$p" || {
+        printf 'cleanup: cannot remove %s (exit %s)\n' "$p" "$?" >&2
+        return 1
+      }
     done
     for v in "$OMP_OLD" "$OMP_NEW"; do
       p="$root/trial/$PR_TOOL/$v"
-      if pr_agent_run "$account_name" /usr/bin/stat -f '%u' -- "$p" >/dev/null 2>&1; then
-        pr_agent_run "$account_name" /bin/rm -rf -- "$p" 2>/dev/null || true
-        pr_sudo_n /bin/rmdir -- "$p" 2>/dev/null || true
-      fi
+      [[ -e $p || -L $p ]] || continue
+      pr_sudo_n /bin/rm -rf -- "$p" || {
+        printf 'cleanup: cannot remove %s (exit %s)\n' "$p" "$?" >&2
+        return 1
+      }
     done
     pr_sudo_n /bin/rmdir -- "$root/trial/$PR_TOOL" 2>/dev/null || true
     pr_sudo_n /bin/rmdir -- "$root/trial" 2>/dev/null || true
@@ -1191,11 +1200,12 @@ pr_remove_work_artifacts() {
            pr-failed-timings.json; do
     /bin/rm -rf -- "$work/$p" 2>/dev/null || true
   done
+  /bin/rm -f -- "$work"/pr-collect-*.err 2>/dev/null || true
   return 0
 }
 
 pr_cleanup() {
-  local rc=$?
+  local rc=$? remove_rc=0 remove_out=''
   trap - EXIT INT TERM HUP
   set +e
   if ! pr_cleanup_proof_root; then
@@ -1204,11 +1214,15 @@ pr_cleanup() {
   if (( ${runtime_present:-0} )) || { (( ${prove_started:-0} && ! ${undo_done:-0} )) && runtime_exists; }; then
     printf '\n== cleanup: stopping the sync and tools runtime ==\n' >&2
     if [[ -n ${sync_config:-} && -f $sync_config ]]; then
-      if ( umask 022; "$PR_REPO/core/bin/ug-setup" --config "$sync_config" --remove-sync ); then
+      remove_out=$( ( umask 022; "$PR_REPO/core/bin/ug-setup" --config "$sync_config" --remove-sync ) 2>&1 ) || remove_rc=$?
+      [[ -z $remove_out ]] || printf '%s\n' "$remove_out"
+      if (( remove_rc == 0 )); then
         runtime_present=0
         undo_done=1
         printf 'ok: sync and tools runtime removed during cleanup\n' >&2
       else
+        printf 'cleanup: sync and tools runtime removal failed with exit %s: %s\n' \
+          "$remove_rc" "$(printf '%s\n' "$remove_out" | /usr/bin/tail -n 20)" >&2
         PR_KEEP_WORK=1
       fi
     else
@@ -1266,7 +1280,7 @@ pr_create_proof_root() {
     pr_sudo /bin/mkdir -m 755 "$root/$d" || return 1
   done
   pr_sudo /bin/chmod 700 "$root/owner" || return 1
-  pr_sudo /bin/chown "$owner_uid" "$root/owner" "$root/wish" || return 1
+  pr_sudo /usr/sbin/chown "$owner_uid" "$root/owner" "$root/wish" || return 1
   pr_sudo /bin/chmod 755 "$root/wish" || return 1
   /bin/mkdir -m 700 "$root/owner/places" || return 1
 
@@ -1312,9 +1326,9 @@ pr_create_proof_root() {
 
 pr_seed_sessions() {
   local root=$1 stage=$2
-  local name marker transcript imported dest base
+  local name marker transcript imported dest base import_rc
   pr_sudo /bin/mkdir -m 700 "$root/seed" || return 1
-  pr_sudo /bin/chown "$account_uid" "$root/seed" || return 1
+  pr_sudo /usr/sbin/chown "$account_uid" "$root/seed" || return 1
   local d
   for d in home tmp agent cwd transcripts; do
     pr_agent_run "$account_name" /bin/mkdir -m 700 "$root/seed/$d" || return 1
@@ -1327,13 +1341,16 @@ pr_seed_sessions() {
     pr_agent_run "$account_name" /usr/bin/ruby -e '
       File.open(ARGV.fetch(0), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0400) { |io| IO.copy_stream(STDIN, io) }
     ' "$root/seed/transcripts/prior-$name.jsonl" <"$transcript" || return 1
+    import_rc=0
     imported=$(pr_agent_run "$account_name" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
       HOME="$root/seed/home" TMPDIR="$root/seed/tmp" PI_CODING_AGENT_DIR="$root/seed/agent" \
       "$root/tools/$PR_TOOL/$OMP_OLD/omp" session import-claude \
-      "$root/seed/transcripts/prior-$name.jsonl" --cwd "$root/seed/cwd" 2>&1) || {
-      printf 'failed to create synthetic OMP session %s: %s\n' "$name" "$imported" >&2
+      "$root/seed/transcripts/prior-$name.jsonl" --cwd "$root/seed/cwd" 2>&1) || import_rc=$?
+    if (( import_rc != 0 )); then
+      printf 'failed to create synthetic OMP session %s (exit %s): %s\n' \
+        "$name" "$import_rc" "$(printf '%s\n' "$imported" | /usr/bin/tail -n 20)" >&2
       return 1
-    }
+    fi
     [[ $imported == "$root/seed/agent/sessions/"*.jsonl ]] || {
       printf 'unexpected OMP import output for %s: %s\n' "$name" "$imported" >&2
       return 1
@@ -1360,7 +1377,8 @@ pr_run_daemon_staging() {
   out=$(pr_sudo /opt/underground/bin/ug-tools --root "$PR_ROOT" 2>&1) || rc=$?
   printf '%s\n' "$out"
   (( rc == 0 )) || {
-    printf 'installed ug-tools staging failed with exit %s\n' "$rc" >&2
+    printf 'installed ug-tools staging failed with exit %s: %s\n' \
+      "$rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
     return 1
   }
   pr_assert_daemon_staged "$PR_ROOT/tools/result.json" "$PR_TOOL" "$OMP_OLD" "$OMP_NEW" "$PR_COMMIT" || return 1
@@ -1390,7 +1408,7 @@ pr_recover_action() {
 
 pr_run_recovery() {
   local root=$1 tool=$2
-  local out digest pair pairs pair_digest placeholder
+  local out digest pair pairs pair_digest placeholder tar_rc
   local t0 t1 t2 t3 t4 t_prepare t_protect t_try t_revert t_verify total_start t_end
 
   t0=$(pr_now_ms)
@@ -1443,18 +1461,21 @@ pr_run_recovery() {
   # Reopen a copy of the restored history with the old OMP 19.8.9.
   local vdir="$root/verify-copy"
   pr_sudo /bin/mkdir -m 700 "$vdir" || return 1
-  pr_sudo /bin/chown "$account_uid" "$vdir" || return 1
+  pr_sudo /usr/sbin/chown "$account_uid" "$vdir" || return 1
   for placeholder in home tmp sessions; do
     pr_agent_run "$account_name" /bin/mkdir -m 700 "$vdir/$placeholder" || return 1
   done
   pr_agent_run "$account_name" /bin/cp -R -- "$PR_AGENT_DATA/sessions/." "$vdir/sessions/" || return 1
+  local verify_rc=0
   out=$(pr_agent_run "$account_name" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME="$vdir/home" TMPDIR="$vdir/tmp" /usr/bin/ruby \
     "$root/config/$PR_COMMIT/trial-driver.rb" verify \
-    "$root/tools/$tool/$OMP_OLD/omp" "$vdir/sessions" "$vdir/home" "$vdir/tmp" 2>&1) || {
-    printf 'old OMP could not reopen the restored history: %s\n' "$out" >&2
+    "$root/tools/$tool/$OMP_OLD/omp" "$vdir/sessions" "$vdir/home" "$vdir/tmp" 2>&1) || verify_rc=$?
+  if (( verify_rc != 0 )); then
+    printf 'old OMP could not reopen the restored history (exit %s): %s\n' \
+      "$verify_rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
     return 1
-  }
+  fi
   printf 'timings rollback reopen: %s\n' "$out"
   pr_clear_account_tree "$vdir" || return 1
 
@@ -1467,8 +1488,13 @@ pr_run_recovery() {
   }
   /bin/rm -f "$work/pr-recovery-state.json"
   mkdir -m 700 "$work/pr-failed-sessions" || return 1
+  tar_rc=0
   pr_sudo /usr/bin/tar -C "$root/recovery/failed/$tool/$slot/data/.local/state/ug-data/$tool/sessions" -cf - . |
-    /usr/bin/tar -C "$work/pr-failed-sessions" -xf - || return 1
+    /usr/bin/tar -C "$work/pr-failed-sessions" -xf - || tar_rc=$?
+  if (( tar_rc != 0 )); then
+    printf 'cannot extract the preserved failed trial bundle (exit %s)\n' "$tar_rc" >&2
+    return 1
+  fi
   local failed_timings
   failed_timings=$(pr_verify_failed_bundle "$work/pr-failed-sessions" \
     "synthetic-recovery-appended-turn-${work_token}" \
@@ -1497,6 +1523,77 @@ pr_run_recovery() {
   return 0
 }
 
+pr_collect_run() {
+  local name=$1 rc=0 err="$work/pr-collect-$1.err" err_text='' flat=''
+  PR_PROOF_TOTAL=$((PR_PROOF_TOTAL + 1))
+  /bin/rm -f -- "$err" 2>/dev/null || true
+  set +e
+  (
+    set -Eeuo pipefail
+    "$name"
+  ) 2>"$err"
+  rc=$?
+  set -e
+  if [[ -s $err ]]; then
+    err_text=$(/usr/bin/tail -n 20 "$err")
+    flat=$(printf '%s\n' "$err_text" | /usr/bin/tr '\n' ' ')
+  fi
+  if (( rc != 0 )); then
+    PR_FAIL_COUNT=$((PR_FAIL_COUNT + 1))
+    printf 'FAIL: %s (exit %s)\n' "$name" "$rc" >&2
+    [[ -z $err_text ]] || printf '%s\n' "$err_text" >&2
+    if [[ -n $flat ]]; then
+      PR_FAIL_SUMMARIES+=("FAIL: $name (exit $rc): $flat")
+    else
+      PR_FAIL_SUMMARIES+=("FAIL: $name (exit $rc)")
+    fi
+  elif [[ -n $err_text ]]; then
+    printf '%s\n' "$err_text" >&2
+  fi
+  /bin/rm -f -- "$err" 2>/dev/null || true
+  return 0
+}
+
+pr_proof_installed_retained() {
+  local after
+  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || return $?
+  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || return $?
+  after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
+    "$work/pr-state-after.json" "$work/pr-result-after.json") || return $?
+  /bin/rm -f -- "$work/pr-state-after.json" "$work/pr-result-after.json" || return $?
+  pr_assert_equal_retained "$retained_before" "$after" || return $?
+  pr_ok 'installing the runtime kept the retained tool selection and state unchanged'
+}
+
+pr_proof_recovery() {
+  local total_start total_end
+  total_start=$(pr_now_ms) || return $?
+  pr_run_recovery "$PR_ROOT" "$PR_TOOL" || return $?
+  total_end=$(pr_now_ms) || return $?
+  printf 'timings total: %sms\n' "$((total_end - total_start))"
+  pr_ok 'OMP trial opened and appended synthetic sessions, restart reopened history, revert restored 19.8.9 and old OMP reopened it'
+}
+
+pr_proof_removed_retained() {
+  local after
+  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || return $?
+  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || return $?
+  after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
+    "$work/pr-state-after.json" "$work/pr-result-after.json") || return $?
+  /bin/rm -f -- "$work/pr-state-after.json" "$work/pr-result-after.json" || return $?
+  pr_assert_equal_retained "$retained_before" "$after" || return $?
+  pr_ok 'retained OMP/gh releases, current links, wish selection, result and state entries are unchanged'
+}
+
+pr_print_fail_summary() {
+  local line
+  printf '\n' >&2
+  for line in ${PR_FAIL_SUMMARIES[@]+"${PR_FAIL_SUMMARIES[@]}"}; do
+    printf '%s\n' "$line" >&2
+  done
+  printf 'FAIL %s of %s proofs\n' "$PR_FAIL_COUNT" "$PR_PROOF_TOTAL" >&2
+}
+
 pr_main() {
   pr_parse_args "$@"
   PR_PROOF_PREFIX=/private/tmp/ug-prove-recovery.
@@ -1505,6 +1602,9 @@ pr_main() {
 
   repo=$PR_REPO
   step_config=$PR_CONFIG
+  PR_PROOF_TOTAL=0
+  PR_FAIL_COUNT=0
+  PR_FAIL_SUMMARIES=()
   pr_step 'Preflight the proof account, retained stores and host config'
   preflight || exit $?
   export NO_COLOR=1
@@ -1533,7 +1633,7 @@ pr_main() {
     pr_die 'cannot read retained tool state' 1
   pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-before.json" || \
     pr_die 'cannot read retained tool result' 1
-  local retained_before retained_after
+  local retained_before
   retained_before=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
     "$work/pr-state-before.json" "$work/pr-result-before.json") || \
     pr_die 'cannot snapshot retained tool selection and state' 1
@@ -1557,16 +1657,7 @@ pr_main() {
     pr_die 'published status did not confirm the preserved tool selection' 1
   pr_ok "installed ug-recover matches the reviewed checkout; status ok at $(short "$good_commit")"
 
-  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || \
-    pr_die 'cannot read retained tool state after install' 1
-  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || \
-    pr_die 'cannot read retained tool result after install' 1
-  retained_after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
-    "$work/pr-state-after.json" "$work/pr-result-after.json") || \
-    pr_die 'cannot snapshot retained state after install' 1
-  /bin/rm -f "$work/pr-state-after.json" "$work/pr-result-after.json"
-  pr_assert_equal_retained "$retained_before" "$retained_after" || \
-    pr_die 'installing the runtime changed the retained tool selection or state' 1
+  pr_collect_run pr_proof_installed_retained
 
   pr_step 'Prepare the unique agent data folder and isolated root-owned proof root'
   pr_prepare_agent_data || pr_die 'cannot prepare the unique agent data folder' 77
@@ -1579,12 +1670,7 @@ pr_main() {
   pr_ok "staged 19.8.12 in the isolated root; current remains $OMP_OLD"
 
   pr_step 'Prove paired OMP trial and rollback with installed ug-recover production mode'
-  local total_start total_end
-  total_start=$(pr_now_ms)
-  pr_run_recovery "$PR_ROOT" "$PR_TOOL" || pr_die 'ug-recover trial or rollback proof failed' 1
-  total_end=$(pr_now_ms)
-  printf 'timings total: %sms\n' "$((total_end - total_start))"
-  pr_ok 'OMP trial opened and appended synthetic sessions, restart reopened history, revert restored 19.8.9 and old OMP reopened it'
+  pr_collect_run pr_proof_recovery
 
   pr_step 'Remove the isolated proof root and unique agent data folder'
   pr_cleanup_proof_root || pr_die 'cannot clean the isolated proof root' 1
@@ -1593,18 +1679,15 @@ pr_main() {
   pr_step 'Remove the sync and tools runtime with tests/prove-tools helpers'
   remove_runtime || pr_die 'runtime removal failed' 1
 
-  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || \
-    pr_die 'cannot read retained tool state after removal' 1
-  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || \
-    pr_die 'cannot read retained tool result after removal' 1
-  retained_after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
-    "$work/pr-state-after.json" "$work/pr-result-after.json") || \
-    pr_die 'cannot snapshot retained state after removal' 1
-  /bin/rm -f "$work/pr-state-after.json" "$work/pr-result-after.json"
-  pr_assert_equal_retained "$retained_before" "$retained_after" || \
-    pr_die 'the proof changed the retained tool selection or state' 1
-  pr_ok 'retained OMP/gh releases, current links, wish selection, result and state entries are unchanged'
+  pr_collect_run pr_proof_removed_retained
 
+  if (( PR_FAIL_COUNT > 0 )); then
+    pr_remove_work_artifacts
+    safe_remove_work || printf 'cleanup left the fresh work folder at %s\n' "${work_real:-$work}" >&2
+    trap - EXIT INT TERM HUP
+    pr_print_fail_summary
+    exit 1
+  fi
   pr_remove_work_artifacts
   safe_remove_work || pr_die 'cannot remove the work folder' 1
   trap - EXIT INT TERM HUP

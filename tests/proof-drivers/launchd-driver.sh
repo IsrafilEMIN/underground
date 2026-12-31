@@ -44,11 +44,16 @@ pd_driver() {
       reason='missing --config'
     elif [[ ! -f $config || -L $config || ${config##*/} != proof-host.yml ]]; then
       reason='config must be a plain proof-host.yml file'
-    elif ! /usr/bin/ruby "$dir/../../core/lib/config.rb" "$config" >/dev/null 2>&1; then
-      reason='config.rb validation failed'
     else
-      printf 'ready %s %s: %s\n' "$id" "$expected" "$trigger"
-      exit 0
+      local cfg_out='' cfg_rc=0
+      cfg_out=$(/usr/bin/ruby "$dir/../../core/lib/config.rb" "$config" 2>&1) || cfg_rc=$?
+      if (( cfg_rc != 0 )); then
+        cfg_out=$(printf '%s\n' "$cfg_out" | /usr/bin/tail -n 20 | /usr/bin/tr '\n' ' ')
+        reason="config.rb validation failed (exit $cfg_rc): $cfg_out"
+      else
+        printf 'ready %s %s: %s\n' "$id" "$expected" "$trigger"
+        exit 0
+      fi
     fi
     printf 'skip %s %s: %s; %s\n' "$id" "$expected" "$reason" "$trigger"
     exit 77

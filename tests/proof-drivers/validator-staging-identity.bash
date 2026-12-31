@@ -30,10 +30,18 @@ uid=$(id -u _ugstage 2>/dev/null) || skip 'missing _ugstage account'
 repo=$(cd "$(dirname "$0")/../.." && pwd -P) || fail 'cannot resolve repo'
 base=$(mktemp -d /private/tmp/ug-staging.XXXXXXXX) || fail 'cannot make fixture'
 cleanup() {
-  local rc=$?
+  local rc=$? rm_rc=0 rm_err=''
   trap - EXIT
-  rm -rf "$base" || fail 'cannot remove fixture'
-  if [[ $rc != 0 ]]; then fail 'staging proof failed'; fi
+  rm_err=$(/bin/rm -rf -- "$base" 2>&1) || rm_rc=$?
+  if (( rm_rc != 0 )); then
+    printf 'FAIL %s %s: cannot remove fixture %s (exit %s): %s\n' \
+      "$row" "$name" "$base" "$rm_rc" "$(printf '%s\n' "$rm_err" | /usr/bin/tail -n 20)" >&2
+    if (( rc == 0 )); then rc=1; fi
+  fi
+  if (( rc != 0 )); then
+    printf 'FAIL %s %s: staging proof failed with exit %s\n' "$row" "$name" "$rc" >&2
+    exit "$rc"
+  fi
   echo "PASS $row $name"
 }
 trap cleanup EXIT
@@ -87,4 +95,11 @@ end
 RUBY
 chmod 755 "$base"
 cd "$base"
-/usr/bin/sudo -n -u _ugstage /usr/bin/env -i PATH=/usr/bin:/bin HOME=/var/empty TMPDIR=/var/empty /usr/bin/ruby -I "$base/lib" "$base/probe.rb" "$base" "$uid"
+probe_rc=0
+probe_out=''
+probe_out=$(/usr/bin/sudo -n -u _ugstage /usr/bin/env -i PATH=/usr/bin:/bin HOME=/var/empty TMPDIR=/var/empty /usr/bin/ruby -I "$base/lib" "$base/probe.rb" "$base" "$uid" 2>&1) || probe_rc=$?
+if (( probe_rc != 0 )); then
+  printf 'FAIL %s %s: staging probe exited %s: %s\n' \
+    "$row" "$name" "$probe_rc" "$(printf '%s\n' "$probe_out" | /usr/bin/tail -n 20)" >&2
+  exit "$probe_rc"
+fi

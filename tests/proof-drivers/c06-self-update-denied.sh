@@ -8,10 +8,12 @@ case_name=C06.83
 proof_name=self_update_cannot_change_release
 trigger='sudo tests/proof-drivers/c06-self-update-denied.sh --prepare --scratch-root /private/tmp/c06-update-new --agent c06test'
 
+c06_script=${BASH_SOURCE[0]}
+[[ $c06_script == */* ]] || c06_script=./$c06_script
 # shellcheck source=tests/proof-lib/drivers.bash
-source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+source "${c06_script%/*}/../proof-lib/drivers.bash" || exit 70
 # shellcheck source=tests/proof-lib/c06.bash
-source "${BASH_SOURCE[0]%/*}/../proof-lib/c06.bash" || exit 70
+source "${c06_script%/*}/../proof-lib/c06.bash" || exit 70
 usage() {
   printf 'usage: c06-self-update-denied.sh --prepare --scratch-root /private/tmp/NEW_DIR --agent NAME\n' >&2
 }
@@ -236,10 +238,26 @@ add_problem() {
   fi
 }
 
-release_after=$(digest_tree "$release" 2>/dev/null || true)
-tree_after=$(digest_tree "$tool_dir" 2>/dev/null || true)
-manifest_after=$(digest_file "$manifest" 2>/dev/null || true)
-link_after=$(/usr/bin/readlink "$current" 2>/dev/null || true)
+digest_rc=0
+release_after=$(digest_tree "$release" 2>"$scratch/after-release.err") || digest_rc=$?
+if (( digest_rc != 0 )); then
+  add_problem "cannot digest the release tree after the attempt (exit $digest_rc): $(/usr/bin/tail -n 20 "$scratch/after-release.err" | /usr/bin/tr '\n' ' ')"
+fi
+digest_rc=0
+tree_after=$(digest_tree "$tool_dir" 2>"$scratch/after-tree.err") || digest_rc=$?
+if (( digest_rc != 0 )); then
+  add_problem "cannot digest the tool folder after the attempt (exit $digest_rc): $(/usr/bin/tail -n 20 "$scratch/after-tree.err" | /usr/bin/tr '\n' ' ')"
+fi
+digest_rc=0
+manifest_after=$(digest_file "$manifest" 2>"$scratch/after-manifest.err") || digest_rc=$?
+if (( digest_rc != 0 )); then
+  add_problem "cannot digest the manifest after the attempt (exit $digest_rc): $(/usr/bin/tail -n 20 "$scratch/after-manifest.err" | /usr/bin/tr '\n' ' ')"
+fi
+digest_rc=0
+link_after=$(/usr/bin/readlink "$current" 2>"$scratch/after-link.err") || digest_rc=$?
+if (( digest_rc != 0 )); then
+  add_problem "cannot read the current link after the attempt (exit $digest_rc): $(/usr/bin/tail -n 20 "$scratch/after-link.err" | /usr/bin/tr '\n' ' ')"
+fi
 
 [[ $release_after == "$release_before" ]] || add_problem 'the release tree changed'
 [[ $tree_after == "$tree_before" ]] || add_problem 'the tool folder changed'
@@ -256,7 +274,7 @@ link_after=$(/usr/bin/readlink "$current" 2>/dev/null || true)
   add_problem 'the moved current link exists'
 
 if [[ $run_rc != 0 ]]; then
-  agent_err=$(<"$scratch/agent.stderr")
+  agent_err=$(/usr/bin/tail -n 20 "$scratch/agent.stderr")
   add_problem "the updater attempt script exited $run_rc${agent_err:+: $agent_err}"
 fi
 

@@ -67,10 +67,14 @@ runtime_exists() {
 }
 
 proof_cleanup_tmp() {
-  local dir=$1 pattern=${2:-}
+  local dir=$1 pattern=${2:-} out='' rc=0
   if [[ -n ${dir:-} && -d $dir && ( -z $pattern || $dir == $pattern ) ]]; then
     /bin/chmod -R -- u+rwx "$dir" 2>/dev/null || true
-    /bin/rm -rf -- "$dir" 2>/dev/null || true
+    out=$(/bin/rm -rf -- "$dir" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+      printf 'cleanup: cannot remove %s (exit %s): %s\n' \
+        "$dir" "$rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
+    fi
   fi
 }
 
