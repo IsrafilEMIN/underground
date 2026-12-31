@@ -5545,6 +5545,10 @@
 -            file.write(chunk)
 +            file.write(chunk.gsub("\n", "\r\n"))
 
+@ 48.100 core/lib/sync-setup.bash
+-    ug_refuse 2 "$login_error"
++    :
+
 @ 50.102 core/lib/process.rb
 -        buffer << io.read(room).to_s if room.positive?
 +        nil
