@@ -867,7 +867,7 @@ ug_sync_install_kinds() {
       continue
     fi
     ug_record_add "$line" || return 1
-    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+    if ! ug_item_exists "$kind" "$value"; then ug_made_add "$kind $value"; fi
     ug_item_make "$kind" "$value" || return 1
   done
   return 0

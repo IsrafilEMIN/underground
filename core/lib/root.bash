@@ -119,7 +119,7 @@ ug_install_steps() {
     value=$(ug_item_value "$kind")
     case $kind in folder) ug_step_name=account-folder ;; user) ug_step_name=account-user ;; home) ug_step_name=account-home ;; keys) ug_step_name=account-keys ;; sshfile) ug_step_name=ssh-file ;; groupmember) ug_step_name=ssh-group ;; pfconf|anchor) ug_step_name=firewall ;; pfloader|pfdaemon) ug_step_name=firewall-loader ;; stagegroup) ug_step_name=stage-group ;; stageuser) ug_step_name=stage-user ;; esac
     ug_record_add "$kind $value" || return 1
-    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+    if ! ug_item_exists "$kind" "$value"; then ug_made_add "$kind $value"; fi
     ug_item_make "$kind" "$value" || return 1
   done
   ug_step_name=firewall-loader

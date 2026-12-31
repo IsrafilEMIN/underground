@@ -52,7 +52,7 @@ c13_native_journey() {
   TRIGGER=$trigger
   c13_require_nonroot
   local bin version_output
-  bin=$(c13_find_harness "$env" "$command")
+  bin=$(c13_find_harness "$env" "$command") || exit $?
   version_output=$("$bin" --version 2>/dev/null) || c13_skip "the installed $label binary did not report a version"
   if [[ $version == - ]]; then
     [[ -n $version_output ]] || c13_skip "the installed $label binary did not report a version"

@@ -20,7 +20,7 @@ for name in omp opencode hermes; do
   else
     enc=HERMES_BIN
   fi
-  bin=$(c13_find_harness "$enc" "$name")
+  bin=$(c13_find_harness "$enc" "$name") || exit $?
   "$bin" --version >/dev/null 2>&1 || c13_die "the installed $name binary version check failed"
 done
 

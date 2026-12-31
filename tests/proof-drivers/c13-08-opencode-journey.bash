@@ -13,7 +13,7 @@ source "${BASH_SOURCE[0]%/*}/c13-common.bash"
 c13_require_nonroot
 [[ ${UG_PROOF_ALLOW_HARNESS_RUN:-} == 1 ]] ||
   c13_skip 'UG_PROOF_ALLOW_HARNESS_RUN=1 is not set for the disposable harness proof'
-bin=$(c13_find_harness OPENCODE_BIN opencode)
+bin=$(c13_find_harness OPENCODE_BIN opencode) || exit $?
 version_output=$("$bin" --version 2>/dev/null) || c13_skip 'the installed OpenCode binary did not report a version'
 [[ $version_output == *2.6.7* ]] ||
   c13_skip "OpenCode 2.6.7 is required, found: $version_output"

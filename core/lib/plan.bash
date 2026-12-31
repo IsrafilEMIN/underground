@@ -216,6 +216,10 @@ ug_record_add() {
   ug_record_all+=("$line"); ug_made+=("$line")
   ug_record_write
 }
+ug_made_add() {
+  case " ${ug_made[*]+${ug_made[*]}} " in *" $1 "*) return 0 ;; esac
+  ug_made+=("$1")
+}
 ug_record_drop() {
   local kind=$1 line
   local -a kept=()

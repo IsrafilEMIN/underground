@@ -13,7 +13,7 @@ source "${BASH_SOURCE[0]%/*}/c13-common.bash"
 c13_require_nonroot
 [[ ${UG_PROOF_ALLOW_HARNESS_RUN:-} == 1 ]] ||
   c13_skip 'UG_PROOF_ALLOW_HARNESS_RUN=1 is not set for the disposable harness proof'
-bin=$(c13_find_harness OMP_BIN omp)
+bin=$(c13_find_harness OMP_BIN omp) || exit $?
 version_output=$("$bin" --version 2>/dev/null) || c13_skip 'the installed OMP binary did not report a version'
 [[ $version_output == *19.8.12* ]] ||
   c13_skip "OMP 19.8.12 is required, found: $version_output"

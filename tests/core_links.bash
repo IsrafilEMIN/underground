@@ -677,6 +677,24 @@ t_43_15() {
   chmod 755 "$CL_HOME/.ro"
 }
 
+t_43_19() {
+  cl_fixture
+  local vx="$CL_STORE/current/home/x" stub=$CL_T/undo_fail.rb
+  printf '%s\n' "require '$UG_REPO_ROOT/core/lib/links'" \
+    'module CLUndoFail; def undo_op(op); raise Errno::EBUSY if op[0] == :mkdir; super; end; end' \
+    'UG::Links::Receiver.prepend(CLUndoFail)' >"$stub"
+  mkdir "$CL_HOME/.ro"
+  chmod 555 "$CL_HOME/.ro"
+  printf '%s' "$(cl_req '{}' "$(cl_map '.ro/x' "$vx" '.new/deep/y' "$vx")")" >"$CL_T/req.json"
+  chmod 0555 "$CL_STORE_ROOT" "$CL_STORE"
+  CL_OUT=$(/usr/bin/ruby -r "$CL_T/etc_stub.rb" -r "$stub" "$UG_REPO_ROOT/core/bin/ug-link" \
+    <"$CL_T/req.json" 2>"$CL_T/recv.err") && CL_RC=0 || CL_RC=$?
+  chmod 0755 "$CL_STORE_ROOT" "$CL_STORE"
+  cl_refuse_recv 77 unsafe_conflict 'an IO failure whose undo also fails'
+  [[ -d $CL_HOME/.new/deep ]] || fail 'the stub left the created folder in place'
+  chmod 755 "$CL_HOME/.ro"
+}
+
 t_43_16() {
   cl_fixture
   local new start end

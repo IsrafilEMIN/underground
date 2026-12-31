@@ -472,12 +472,11 @@ module UG
         ops.each { |op| tx.step(run: ->(_) { run_op(op) }, undo: ->(_) { undo_op(op) }) }
         begin
           tx.run!
-        rescue Refused
-          tx.undo!
-          raise
+        rescue Refused => error
+          raise(tx.undo!.empty? ? error : Refused.new('unsafe_conflict'))
         rescue SystemCallError, IOError
-          tx.undo!
-          raise Refused.new('io_error')
+          # io_error says the links were put back; an undo that failed leaves a target to check.
+          raise Refused.new(tx.undo!.empty? ? 'io_error' : 'unsafe_conflict')
         end
         { 'format' => FORMAT, 'ok' => true, 'moved' => @moved.uniq.sort }
       end

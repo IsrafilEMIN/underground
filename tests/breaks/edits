@@ -1933,9 +1933,9 @@
 -      [[ " $sync_kinds " != *" $kind "* ]] || sync_blocked=1
 +      :
 
-@ 45.22 core/lib/sync-setup.bash
--    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
-+    if ! ug_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+@ 45.22 core/lib/plan.bash
+-  case " ${ug_made[*]+${ug_made[*]}} " in *" $1 "*) return 0 ;; esac
++  :
 
 @ 45.23 core/lib/sync-setup.bash
 -    ug_refuse_existing "$kind" "$logical" ug_item_check "$kind" "$logical"
@@ -2723,7 +2723,7 @@
 +    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
 
 @ 40.46 core/lib/root.bash
--    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+-    if ! ug_item_exists "$kind" "$value"; then ug_made_add "$kind $value"; fi
 +    :
 
 @ 50.1 core/lib/services.rb
@@ -5548,6 +5548,11 @@
 @ 48.100 core/lib/sync-setup.bash
 -    ug_refuse 2 "$login_error"
 +    :
+
+@ 43.19 core/lib/links.rb
+-          raise Refused.new(tx.undo!.empty? ? 'io_error' : 'unsafe_conflict')
++          tx.undo!
++          raise Refused.new('io_error')
 
 @ 48.101 core/lib/tools-setup.bash
 -  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon
