@@ -2516,3 +2516,30 @@ t_42_56() {
   chmod 4644 "$file" || fail 'cannot set a special mode bit'
   c04_guard_expect "$file" 'special mode bits'
 }
+
+t_42_58() {
+  cp_fixture
+  local old=$CP_COMMIT new=$CP_COMMIT2
+  mkdir -p "$CP_DATA/places" "$CP_STORE/$old" "$CP_STORE/$new" || fail 'cannot make prune fixture folders'
+  chmod 700 "$CP_DATA/places" || fail 'cannot protect the manifest folder'
+  printf 'old\n' >"$CP_STORE/$old/a"
+  printf 'new\n' >"$CP_STORE/$new/a"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$old" >"$CP_DATA/places/$old.json"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$new" >"$CP_DATA/places/$new.json"
+  chmod 600 "$CP_DATA/places/$old.json" "$CP_DATA/places/$new.json"
+  touch -t 202001010000 "$CP_STORE/$old/a" "$CP_DATA/places/$old.json" || fail 'cannot age old commit files'
+  touch -t 202001010000 "$CP_STORE/$old" || fail 'cannot age old commit folder'
+  [[ ! -e $CP_DATA/services.applied.json ]] || fail 'fixture unexpectedly has an applied services record'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces - "$CP_ROOT" "$CP_STORE" "$CP_DATA" "$old" "$new" <<'RUBY' || fail 'prune_commits raised for a kept previous commit'
+root, store, data, old, new = ARGV
+config = { 'account' => { 'name' => 'agent', 'owner' => 'owner', 'folder' => root } }
+places = UG::Places.new(config, data, store)
+places.define_singleton_method(:active_reader?) { |commit| commit == old }
+abort 'active_reader stub is not active' unless places.send(:active_reader?, old)
+places.send(:prune_commits, new, [old])
+RUBY
+  [[ -f $CP_DATA/places/$old.json && -d $CP_STORE/$old ]] ||
+    fail 'a kept previous commit manifest and folder stay while it is active'
+  [[ -f $CP_DATA/places/$new.json && -d $CP_STORE/$new ]] ||
+    fail 'the active commit manifest and folder stay'
+}

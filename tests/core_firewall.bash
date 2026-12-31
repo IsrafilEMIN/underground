@@ -2078,3 +2078,29 @@ RUBY
   assert_eq "$calls" "$(wc -l <"$CA_ST/fw_print_calls" | tr -d ' ')" 'the isolated matcher exercised launchctl once per fixture'
   if grep -qvxF 'print system/underground.firewall' "$CA_ST/fw_print_calls"; then fail 'the matcher used an unexpected launchctl request'; fi
 }
+
+t_51_32() {
+  ug_mktemp_dir
+  local tree=$UG_TMPDIR/fw out order=$UG_TMPDIR/order err=$UG_TMPDIR/err rc=0 lib
+  mkdir -p "$tree/bin" "$tree/lib" || fail 'cannot make the firewall tree'
+  tree=$(cd "$tree" && pwd -P) || fail 'cannot resolve the firewall tree'
+  cp "$UG_REPO_ROOT/core/bin/ug-firewall" "$tree/bin/ug-firewall" || fail 'cannot copy ug-firewall'
+  for lib in base launchd firewall; do
+    printf 'printf "%s\\n" >>%q\n' "$lib" "$order" >"$tree/lib/$lib.bash" ||
+      fail "cannot write the $lib library"
+  done
+  printf 'ug_firewall_prod_rules() { printf "rules\\n"; }\n' >>"$tree/lib/firewall.bash" ||
+    fail 'cannot define the rules stub'
+  out=$(/bin/bash "$tree/bin/ug-firewall" policy 2>"$err") || rc=$?
+  assert_eq 0 "$rc" "the firewall script succeeds ($(<"$err"))"
+  assert_eq $'base\nlaunchd\nfirewall' "$(<"$order")" \
+    'the firewall libraries are sourced in base, launchd, firewall order'
+  assert_eq rules "$out" 'the firewall policy command calls the rules function'
+  : >"$order" || fail 'cannot clear the source order log'
+  /bin/rm -f "$tree/lib/firewall.bash" "$tree/lib/launchd.bash" || fail 'cannot remove the firewall libraries'
+  rc=0
+  out=$(/bin/bash "$tree/bin/ug-firewall" policy 2>"$err") || rc=$?
+  assert_eq 70 "$rc" 'a missing firewall library exits 70'
+  assert_contains "cannot read $tree/lib/firewall.bash" "$(<"$err")" 'the check order reads base, firewall, launchd'
+  assert_eq '' "$(<"$order")" 'no library is sourced before all checks pass'
+}

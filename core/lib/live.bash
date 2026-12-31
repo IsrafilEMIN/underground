@@ -84,25 +84,21 @@ ug_plan_refusal_checks() {
   local daemons agents
   daemons=$(ug_path /Library/LaunchDaemons)
   agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")
-  for dir in "$daemons" "$agents"; do
-    for f in "$dir"/underground.*.plist; do
-      [[ -e $f || -L $f ]] || continue
-      logical=/Library/LaunchDaemons/${f##*/}
-      if [[ $dir != "$daemons" ]]; then logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}; fi
-      case $f in
-        "$daemons"/underground.firewall.plist|"$daemons"/underground.firewall-production.plist)
-          ug_refuse_plain_file "$logical" pfdaemon "$logical"
-          continue ;;
-        "$daemons"/underground.tools.plist)
-          (( ${cfg_sync:-0} )) && continue
-          (( ug_record_present )) && ug_record_has "toolsdaemon $logical" && continue ;;
-        "$daemons"/underground.sources.plist|"$agents"/underground.sources.plist)
-          (( ${cfg_sync:-0} )) && continue
-          (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
-        "$agents"/underground.svc.*.plist) continue ;;
-      esac
-      ug_refuse 77 "service file $f exists and ug-setup does not make services"
-    done
+  for f in "$daemons"/underground.*.plist; do
+    [[ -e $f || -L $f ]] || continue
+    logical=/Library/LaunchDaemons/${f##*/}
+    case $f in
+      "$daemons"/underground.firewall.plist|"$daemons"/underground.firewall-production.plist)
+        ug_refuse_plain_file "$logical" pfdaemon "$logical"
+        continue ;;
+      "$daemons"/underground.tools.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "toolsdaemon $logical" && continue ;;
+      "$daemons"/underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+    esac
+    ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
   for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
     launchctl print "system/$label" >/dev/null 2>&1 || continue
@@ -123,6 +119,18 @@ ug_plan_refusal_checks() {
       ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
     fi
   fi
+  for f in "$agents"/underground.*.plist; do
+    [[ -e $f || -L $f ]] || continue
+    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
+    case $f in
+      "$agents"/underground.svc.*.plist)
+        continue ;;
+      "$agents"/underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+    esac
+    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+  done
   ug_account_plan_check sshgroup
   ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
   for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done

@@ -1732,3 +1732,15 @@ RUBY
 ) || fail "wish pending manifest check failed: $out"
   assert_eq 'ok' "$out" 'a present wish records wish_pending true in the places manifest'
 }
+
+t_49_44() {
+  ug_mktemp_dir
+  CT_T=$UG_TMPDIR
+  local sha
+  sha=$(ct_sha)
+  ct_validate '{"format":1,"tools":[{"name":"gh","url":"https://x.invalid/a","sha256":"'"$sha"'"}]}'
+  ct_invalid 'missing version'
+  assert_eq 'tools.yml: item 1: version must be given' \
+    "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(ARGV[0])["text"]' "$CT_OUT")" \
+    'a missing version names only the item'
+}

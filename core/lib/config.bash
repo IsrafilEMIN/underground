@@ -41,7 +41,8 @@ ug_config_load() {
       [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_fail "account.login_keys $file holds a line that is not an ssh public key"; return 78; }
       seen=0
       for key in ${cfg_key_lines[@]+"${cfg_key_lines[@]}"}; do [[ $key == "$line" ]] && { seen=1; break; }; done
-      (( seen )) || { cfg_key_lines+=("$line"); added=1; }
+      (( seen )) || cfg_key_lines+=("$line")
+      added=1
     done <"$file"
     (( added )) || { ug_config_fail "account.login_keys $file holds no public key"; return 78; }
   done

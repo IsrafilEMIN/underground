@@ -1857,3 +1857,56 @@ t_40_52() {
   assert_eq '' "$out" 'a refused config prints nothing on stdout'
   assert_contains 'account.folder is empty' "$(<"$err")" 'the refused empty folder is named'
 }
+
+t_40_53() {
+  ca_fixture
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n    - %s\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" "$CA_KEY" >"$CA_CONFIG"
+  local rc=0
+  ug_config_load "$CA_CONFIG" || rc=$?
+  assert_eq 0 "$rc" "repeated login key files load ($ug_config_error)"
+  assert_eq 1 "${#cfg_key_lines[@]}" 'a repeated login key file keeps one key line'
+  assert_eq "$CA_KEY_LINE" "${cfg_key_lines[0]}" 'the kept login key line is the public key'
+  assert_eq 2 "${#cfg_key_files[@]}" 'both login key file entries are kept'
+}
+
+t_40_54() {
+  ca_fixture
+  ca_load_config
+  local all line loaded agent parent i
+  printf '<plist/>\n' >"$CA_FS$CA_HOME/Library/LaunchAgents/underground.extra.plist"
+  : >"$CA_ST/firewall_loaded"
+  ug_plan_build
+  assert_eq 77 "$(ug_plan_code)" 'the loaded LaunchDaemon and extra LaunchAgent are refused'
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  loaded=0
+  agent=0
+  i=0
+  while IFS= read -r line; do
+    i=$((i + 1))
+    case $line in
+      *'LaunchDaemon underground.firewall is loaded'*) loaded=$i ;;
+      *'service file'*'underground.extra.plist'*) agent=$i ;;
+    esac
+  done <<<"$all"
+  if (( loaded == 0 || agent == 0 || loaded > agent )); then
+    fail 'the loaded LaunchDaemon refusal prints before the LaunchAgent service refusal'
+  fi
+  /bin/rm -f "$CA_ST/firewall_loaded"
+  chmod 777 "$CA_FS/Library/LaunchDaemons"
+  ug_plan_build
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  parent=0
+  agent=0
+  i=0
+  while IFS= read -r line; do
+    i=$((i + 1))
+    case $line in
+      *'parent folder /Library/LaunchDaemons'*) parent=$i ;;
+      *'service file'*'underground.extra.plist'*) agent=$i ;;
+    esac
+  done <<<"$all"
+  if (( parent == 0 || agent == 0 || parent > agent )); then
+    fail 'the LaunchDaemons parent refusal prints before the LaunchAgent service refusal'
+  fi
+}

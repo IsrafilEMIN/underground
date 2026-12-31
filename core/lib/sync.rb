@@ -125,9 +125,12 @@ module UG
     end
     account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
     default_audience = account['name'].is_a?(String) && !account['name'].empty? ? account['name'] : 'agent'
-    invalid('secret_grants') if Files.key_conflict?(raw.keys, nested: false)
+    folded = {}
     raw.each_with_object({}) do |(name, spec), out|
       out[name] = secret_grant(name, spec, home, default_audience)
+      key = Files.fold(name)
+      invalid('secret_grants') if folded[key]
+      folded[key] = true
     end
   end
 
@@ -163,9 +166,20 @@ module UG
     branch.split('/').none? { |part| part.empty? || part.start_with?('.') || part.end_with?('.lock') || part == '@' }
   end
 
+  def self.plain_home_rel?(value)
+    return false unless value.is_a?(String) && !value.empty? && value.valid_encoding?
+    return false unless text?(value)
+    return false if value.start_with?('/', ' ') || value.end_with?('/', ' ')
+    parts = value.split('/', -1)
+    return false if parts.any? { |part| part.empty? || part == '.' || part == '..' }
+    parts.none? { |part| Files.reserved?(part) }
+  rescue ArgumentError
+    false
+  end
+
   def self.security_rules(raw)
     invalid('security_rules') unless raw.is_a?(Array) && raw.length <= 200
-    raw.each { |path| invalid('security_rules') unless Paths.plain_relative?(path) }
+    raw.each { |path| invalid('security_rules') unless plain_home_rel?(path) }
     invalid('security_rules') if Files.key_conflict?(raw, nested: false)
     raw.sort
   end

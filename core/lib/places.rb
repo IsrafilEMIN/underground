@@ -2729,6 +2729,7 @@ module UG
         next unless name.end_with?('.json')
         old = name[0...-5]
         next unless COMMIT_RE.match?(old)
+        next if keep.include?(old)
         next if old == keep_commit || referenced.nil? || referenced.include?(old)
         mpath = File.join(mdir, name)
         mst = Files.lstat(mpath, SystemCallError)

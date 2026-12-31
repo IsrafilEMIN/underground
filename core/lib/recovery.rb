@@ -40,8 +40,9 @@ module UG
         [%w[--test-mode], :test_mode, :flag], [%w[--json], :json, :flag],
         [%w[--root], :root, :any], [%w[--home], :home, :any], [%w[--store], :store, :any],
         [%w[--tool], :tool, :any], [%w[--version], :version, :any], [%w[--confirm], :confirm, :any],
-        [%w[--test-stop-at], :stop_at, :any], [%w[--test-pause-at], :pause_at, :any],
-        [%w[--test-pause-file], :pause_file, :any],
+        [%w[--test-stop-at], :stop_at, :any, { inline: false }],
+        [%w[--test-pause-at], :pause_at, :any, { inline: false }],
+        [%w[--test-pause-file], :pause_file, :any, { inline: false }],
         [%w[--test-free-bytes], :free_bytes, :nonneg, { message: '--test-free-bytes needs a whole number' }],
         [%w[--free-bytes], :free_bytes, :nonneg, { message: '--free-bytes needs a whole number' }]
       ]
@@ -85,6 +86,10 @@ module UG
       if pending.is_a?(Hash)
         out['stage'] = pending['stage'] if safe_stage?(pending['stage'])
         out['trial_digest'] = pending['trial_digest'] if safe_digest?(pending['trial_digest'])
+      end
+      if state && out.key?('held')
+        held_value = out.delete('held')
+        out['held'] = held_value
       end
       %w[pairs failed].each do |key|
         list = source[key]
@@ -1869,21 +1874,39 @@ if $PROGRAM_NAME == __FILE__
     puts UG::Result.codes_text
     exit 0
   end
-  value_names = %w[--root --home --store --tool --version --confirm --test-stop-at --test-pause-at
-                   --test-pause-file --test-free-bytes --free-bytes]
-  pending = nil
-  args.each do |arg|
-    if pending
-      UG::Recovery.usage("#{pending} needs a value") if arg.empty?
-      pending = nil
-    elsif value_names.include?(arg)
-      pending = arg
-    elsif arg.start_with?('--test-free-bytes=', '--free-bytes=')
-      value = arg.split('=', 2).last
-      UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
+  number_names = %w[--test-free-bytes --free-bytes]
+  option_specs = {}
+  UG::Recovery::CLI_SPEC[:options].each do |flags, _key, kind, opts|
+    flags.each do |flag|
+      option_specs[flag] = { kind: kind, inline: (opts || {}).fetch(:inline, true) }
     end
   end
-  UG::Recovery.usage("#{pending} needs a value") if pending
+  index = 0
+  while index < args.length
+    arg = args[index]
+    index += 1
+    next unless arg.start_with?('--')
+    if arg.include?('=')
+      name, value = arg.split('=', 2)
+      meta = option_specs[name]
+      unless meta && meta[:kind] != :flag && meta[:inline]
+        UG::Recovery.usage("unknown option #{arg}")
+      end
+      if number_names.include?(name) && !value.match?(/\A\d+\z/)
+        UG::Recovery.usage('--test-free-bytes needs a whole number')
+      end
+    else
+      meta = option_specs[arg]
+      UG::Recovery.usage("unknown option #{arg}") unless meta
+      next if meta[:kind] == :flag
+      value = args[index]
+      index += 1 unless value.nil?
+      UG::Recovery.usage("#{arg} needs a value") if value.nil? || value.empty?
+      if number_names.include?(arg) && !value.match?(/\A\d+\z/)
+        UG::Recovery.usage("#{arg} needs a whole number")
+      end
+    end
+  end
   parsed = UG::CLI.parse('ug-recover', args, UG::Recovery::CLI_SPEC)
   UG::Recovery.usage(parsed[:error]) if parsed[:error]
   opts = { test_mode: false, json: false }.merge(parsed[:values])

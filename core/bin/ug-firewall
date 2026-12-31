@@ -6,8 +6,13 @@ bindir=${BASH_SOURCE[0]%/*}
 [[ $bindir != "${BASH_SOURCE[0]}" ]] || bindir=.
 src=$(cd "$bindir/.." 2>/dev/null && pwd -P) || { printf 'ug-firewall: cannot find the program tree\n' >&2; exit 70; }
 ug_core_src=$src
+for lib in base firewall launchd; do
+  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
+    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
+    exit 70
+  fi
+done
 for lib in base launchd firewall; do
-  [[ -f $src/lib/$lib.bash && ! -L $src/lib/$lib.bash ]] || { printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2; exit 70; }
   # shellcheck source=/dev/null
   source "$src/lib/$lib.bash" || exit 70
 done
