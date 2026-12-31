@@ -331,6 +331,24 @@ t_48_12() {
   assert_contains 'not loaded' "$out" 'tools proof says the daemon is not loaded'
 }
 
+t_48_100() {
+  csetup_fixture
+  csetup_install_account
+  : >"$CA_ST/ssh_key_pass"
+  : >"$CA_ST/sudo.log"
+  csetup_stage_sync
+  ca_root install
+  assert_eq 2 "$CA_RC" 'sync is refused when the job agent cannot use the login key'
+  assert_contains 'the sync job cannot log in as' "$(<"$CA_ERR")" 'the refusal names the background login'
+  assert_contains 'FAIL preflight' "$(<"$CA_OUT")" 'the refusal stops before any change'
+  [[ ! -e $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist ]] || fail 'no sync job is installed'
+  [[ $(<"$CA_FS/opt/underground/record") != *syncagent* ]] || fail 'the record names no sync job'
+  assert_contains 'IdentityAgent=none' "$(<"$CA_ST/sudo.log")" 'the check uses the job agent, not the terminal agent'
+  /bin/rm -f "$CA_ST/ssh_key_pass"
+  ca_root install
+  assert_eq 0 "$CA_RC" "sync installs once the job can log in ($(<"$CA_ERR"))"
+}
+
 t_48_13() {
   csetup_fixture
   csetup_install_account

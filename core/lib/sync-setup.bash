@@ -744,13 +744,40 @@ ug_plan_plist_refusal() {
   fi
 }
 
+# The sync job logs in with the agent of the login session (or none at boot),
+# not with the agent of the terminal that runs ug-setup.
+ug_sync_job_agent_sock() {
+  local uid sock
+  if ug_sync_boot_mode; then return 0; fi
+  uid=$(ug_sync_owner_uid) || return 0
+  sock=$(launchctl asuser "$uid" launchctl getenv SSH_AUTH_SOCK 2>/dev/null) || return 0
+  if [[ $sock == /* ]]; then printf '%s\n' "$sock"; fi
+  return 0
+}
+ug_sync_job_login_ok() {
+  local sock key agent
+  local -a opts=()
+  sock=$(ug_sync_job_agent_sock)
+  agent=${sock:-none}
+  for key in ${cfg_key_files[@]+"${cfg_key_files[@]}"}; do
+    opts=(-F /dev/null -o BatchMode=yes -i "${key%.pub}" -o IdentitiesOnly=yes -o "IdentityAgent=$agent"
+      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o StrictHostKeyChecking=no
+      -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15)
+    if sudo -n -u "$cfg_owner" -H /usr/bin/env SSH_AUTH_SOCK="$sock" HOME="$cfg_owner_home" \
+      /usr/bin/ssh "${opts[@]}" "$cfg_name@$ug_loopback" /usr/bin/true </dev/null >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 ug_plan_loaded_refusal() {
   if launchctl print "$1" >/dev/null 2>&1; then ug_refuse 77 "$2"; fi
   return 0
 }
 
 ug_sync_plan_refusals() {
-  local kind value logical p entry owners uid boot_error
+  local kind value logical p entry owners uid boot_error login_error
   local -a live=()
   if ! ug_sync_account_ready; then
     ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
@@ -766,6 +793,11 @@ ug_sync_plan_refusals() {
   fi
   ug_sync_known_hosts_content >/dev/null || ug_refuse 77 "cannot read the Mac public ed25519 SSH host key /etc/ssh/ssh_host_ed25519_key.pub"
   [[ -d $(ug_path "$cfg_owner_home") && ! -L $(ug_path "$cfg_owner_home") ]] || ug_refuse 77 "owner home $cfg_owner_home is not a plain folder"
+  if [[ -n ${ug_root_work:-} ]] && ! ug_sync_job_login_ok; then
+    login_error="the sync job cannot log in as $cfg_name with ${cfg_key_files[*]-} without a prompt"
+    login_error+="; add the key to the login session agent (ssh-add --apple-use-keychain) or use a key without a passphrase"
+    ug_refuse 2 "$login_error"
+  fi
   if ug_sync_boot_mode; then
     ug_sync_owner_uid >/dev/null || ug_refuse 77 "owner $cfg_owner is not an unprivileged local user; sync_at_boot runs underground.sources as $cfg_owner, not root"
     ug_sync_launch_parent_safe || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
