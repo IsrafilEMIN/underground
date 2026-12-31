@@ -3333,14 +3333,19 @@ ps_proof_timed_timeout_rollback() {
         end
         abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}"
       end
+      # The switch rolls back after TERM; on the installed Mac that calls launchd and may call
+      # Tailscale (20 s per call), so let it finish instead of killing it mid-rollback.
       Process.kill("TERM", pid) rescue nil
+      term_at = clock.call
       begin
-        Timeout.timeout(15) { _, status = Process.wait2(pid) }
+        Timeout.timeout(90) { _, status = Process.wait2(pid) }
       rescue Timeout::Error
+        evidence = detail.call
         Process.kill("KILL", pid) rescue nil
         Process.wait2(pid) rescue nil
-        abort "pslowtick timeout switch did not stop\n#{detail.call}"
+        abort "pslowtick timeout switch did not finish its rollback within 90 s of TERM\n#{evidence}"
       end
+      STDERR.puts format("pslowtick switch rollback after TERM took %.1f s", clock.call - term_at)
       abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}" unless status.exitstatus == 1
       break
     end
