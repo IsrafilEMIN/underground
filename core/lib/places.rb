@@ -23,7 +23,6 @@ module UG
     REPO_GRANT_ENTRY_FIELDS = %w[audience consumer consumers grant grants secret secrets
                                  key key_name access mediated as add_key].freeze
     MIN_SECRET_SCAN = 8
-    DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     KEYS_DIR, MANIFEST_DIR, SERVICES_DIR, COMMITS_DIR = %w[keys places services commits].freeze

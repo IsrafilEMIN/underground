@@ -3,6 +3,8 @@ require 'etc'
 require_relative 'files'
 
 module UG
+  DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
+
   module Paths
     MAX_PATH = 4096
     MAX_NAME = 255

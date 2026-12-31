@@ -223,7 +223,7 @@ ins_sweep() {
   local left
   for left in "$ins_store"/.stage.* "$ins_tool_dir"/.new-* "$ins_tool_dir"/.current.* "$ins_tool_dir"/.manifest.* "$ins_tool_dir"/.test.*; do
     [[ -e $left || -L $left ]] || continue
-    [[ -L $left ]] || chmod -R u+w -- "$left" 2>/dev/null || true
+    [[ -L $left ]] || chmod -R -- u+w "$left" 2>/dev/null || true
     rm -rf -- "$left"
   done
 }
@@ -371,7 +371,7 @@ ins_smoke_test_stored() {
   ins_must cp -R "$dir/." "$stage/copy/"
   ins_must ins_lock_down "$stage/copy"
   ins_smoke_test "$stage/copy"
-  chmod -R u+w -- "$stage" 2>/dev/null || true
+  chmod -R -- u+w "$stage" 2>/dev/null || true
   rm -rf -- "$stage" 2>/dev/null || true
 }
 

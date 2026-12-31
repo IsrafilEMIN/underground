@@ -21,7 +21,6 @@ module UG
     TRIAL_SECONDS = 120
     NAME_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
     STAGES = %w[prepared preparing protecting protected trying trial reverting accepted].freeze
-    DATA_ROOTS = { 'state' => '.local/state/ug-data/', 'cache' => '.cache/ug-data/' }.freeze
     RECOVERY_KEYS = %w[stateless trial external shared dependencies].freeze
     METADATA_TABLE = {
       'format' => { required: true, type: 'integer', value: 1 },

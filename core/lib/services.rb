@@ -554,9 +554,10 @@ module UG
       def self.redirect_env(home, layout, tool)
         env = {}
         return env if tool.nil?
-        prefix = ".local/state/ug-data/#{tool}/"
-        state_root = Array(layout['state']).find { |p| p.is_a?(String) && p.start_with?(prefix) }
-        cache_root = Array(layout['cache']).find { |p| p.is_a?(String) && p.start_with?(".cache/ug-data/#{tool}/") }
+        state_prefix = "#{DATA_ROOTS['state']}#{tool}/"
+        cache_prefix = "#{DATA_ROOTS['cache']}#{tool}/"
+        state_root = Array(layout['state']).find { |p| p.is_a?(String) && p.start_with?(state_prefix) }
+        cache_root = Array(layout['cache']).find { |p| p.is_a?(String) && p.start_with?(cache_prefix) }
         if state_root
           env['HOME'] = File.join(home, state_root)
         end
