@@ -103,13 +103,9 @@ puts chosen.join(" ")
 }
 ps_serve_page_alive() { [[ -n ${PS_SERVE_PID:-} && $PS_SERVE_PID =~ ^[0-9]+$ ]] && ps_pid_alive "$PS_SERVE_PID"; }
 ps_serve_stop_page() {
-  local pid
-  for pid in $(jobs -pr); do
-    [[ -n ${PS_SERVE_PID:-} && $pid == "$PS_SERVE_PID" ]] || continue
-    kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  done
-  if ps_serve_page_alive; then return 1; fi
+  if [[ -n ${PS_SERVE_PID:-} ]]; then
+    ps_stop_helper_pid "$PS_SERVE_PID" || return 1
+  fi
   PS_SERVE_PID=''
 }
 ps_serve_curl() {

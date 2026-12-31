@@ -1235,6 +1235,20 @@ ps_wait_pid_gone() {
   return 0
 }
 
+# Stop a proof helper by pid. A collected proof runs in a subshell, so the helper may not be
+# a job of this shell: never rely on the job table, and confirm that the process is gone.
+ps_stop_helper_pid() {
+  local pid=$1
+  [[ $pid =~ ^[0-9]+$ ]] || return 0
+  ps_pid_alive "$pid" || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  ps_wait_pid_gone "$pid" 5 && return 0
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  ps_wait_pid_gone "$pid" 5
+}
+
 ps_always_diagnostics() {
   local pid=${1:-} ps_state='gone' job='not-loaded'
   if [[ $pid =~ ^[0-9]+$ ]]; then
@@ -1345,8 +1359,10 @@ ps_ensure_owner_state_dir() {
 
 ps_stop_lock_helper() {
   if [[ -n ${PS_LOCK_PID:-} ]]; then
-    kill "$PS_LOCK_PID" 2>/dev/null || true
-    wait "$PS_LOCK_PID" 2>/dev/null || true
+    ps_stop_helper_pid "$PS_LOCK_PID" || {
+      printf 'cannot stop the services.lock helper %s\n' "$PS_LOCK_PID" >&2
+      return 1
+    }
     PS_LOCK_PID=''
   fi
 }
@@ -1479,7 +1495,7 @@ ps_stop_fixture_jobs() {
 ps_cleanup_services() {
   local bad=0
   (( PS_RUNTIME_OWNED )) || return 1
-  ps_stop_lock_helper
+  ps_stop_lock_helper || bad=1
   if declare -F pd_stop_holder >/dev/null && ! pd_stop_holder; then bad=1; fi
   ps_disable_all_services || bad=1
   if (( PS_RUNTIME_INSTALLED )) && ps_runtime_is_ours &&
@@ -1608,7 +1624,7 @@ ps_remove_runtime() {
 
 ps_teardown() {
   local bad=0
-  ps_stop_lock_helper
+  ps_stop_lock_helper || bad=1
   ps_cleanup_services || bad=1
   if (( PS_RUNTIME_INSTALLED )); then
     ps_remove_runtime || bad=1
@@ -3597,7 +3613,7 @@ ps_collect_recover() {
       bad=1
     fi
   fi
-  ps_stop_lock_helper
+  ps_stop_lock_helper || bad=1
   if declare -F pd_stop_holder >/dev/null && ! pd_stop_holder; then
     printf 'recovery: could not stop the lock holder after %s\n' "$name" >&2
     bad=1
@@ -3747,7 +3763,7 @@ ps_on_exit() {
     ps_ssh_close
     exit "$rc"
   fi
-  ps_stop_lock_helper
+  ps_stop_lock_helper || printf 'cleanup: the services.lock helper %s is still running\n' "${PS_LOCK_PID:-}" >&2
   if [[ ${PS_MATRIX_PAUSED:-0} == 1 ]]; then
     if ps_matrix_restore_and_resume; then
       PS_MATRIX_PAUSED=0
