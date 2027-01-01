@@ -863,7 +863,8 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a matching refused result reaches the status'
   ct_status_no_message tools-late 'a matching refused result is not late'
   ct_status_result '{"format":1,"commit":"-","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"old refusal"}'
-  touch -t 202701010000 "$wish" || fail 'age the wish past the old refusal'
+  # Newer than the refusal result written just now, and fresh: a fixed date turns late once it passes.
+  /usr/bin/ruby -e 't = Time.now + 60; File.utime(t, t, ARGV[0])' "$wish" || fail 'age the wish past the old refusal'
   ct_status_record
   ct_status_no_message tools-refused 'a stale refusal is ignored after recovery'
   ct_status_no_message tools-late 'a recovered fresh wish is not late yet'
@@ -874,7 +875,8 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   ct_status_result '{"format":1,"commit":"-","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"unreadable wish"}'
   ct_status_record
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a fresh refusal reports even when the wish is unreadable'
-  touch -t 202701010000 "$wish" || fail 'make the unreadable wish newer than the refusal'
+  /usr/bin/ruby -e 't = Time.now + 60; File.utime(t, t, ARGV[0])' "$wish" ||
+    fail 'make the unreadable wish newer than the refusal'
   ct_status_record
   ct_status_no_message tools-refused 'a stale refusal for an unreadable wish is ignored'
   rm -f "$wish"
