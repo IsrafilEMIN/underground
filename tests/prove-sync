@@ -131,7 +131,7 @@ safe_remove_work() {
   if [[ ! -e $work && ! -L $work ]]; then return 0; fi
   proof_remove_work "$work" "$work_real" "$work_token" '/private/tmp/ug-prove-sync.*' .prove-sync-owned \
     'remote.git checkout' \
-    'host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts' \
+    'host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts check-withdraw.err approve-withdrawal.log' \
     'ssh.sock' || return 1
   work=''
   work_real=''

@@ -37,8 +37,12 @@ t_50_93() {
     source "$UG_REPO_ROOT/tests/prove-services" || exit 90
     PS_OWNER_UID=$(/usr/bin/id -u)
     ps_make_work
-    local work=$PS_WORK rc=0
+    local work=$PS_WORK rc=0 name
+    local runtime='proof-services-old.marker.rb pslowtick.err switch.json.err agent.in collect-restore.tmp collect-state
+      collect-cleanup-state collect-cleanup.out collect-cleanup.err collect-fail.step collect-fail.msg collect-fail.diag
+      collect-failures.log'
     trap 'if [[ -d $work && ! -L $work ]]; then
+      for name in $runtime; do /bin/rm -f -- "$work/$name"; done
       /bin/rm -f -- "$work"/{.prove-services-owned,.unrecognized,withdraw-check.err,withdraw-approve.log,proof-services-old.marker.sh,install.log,checkout/evidence}
       /bin/rmdir "$work/checkout" "$work" 2>/dev/null || :
     fi' EXIT
@@ -47,6 +51,7 @@ t_50_93() {
     : >"$work/withdraw-check.err"
     : >"$work/withdraw-approve.log"
     : >"$work/proof-services-old.marker.sh"
+    for name in $runtime; do : >"$work/$name"; done
     : >"$work/.unrecognized"
     ps_remove_work 2>"$UG_TMPDIR/err" || rc=$?
     [[ $rc == 1 && $(<"$UG_TMPDIR/err") == *'.unrecognized'* ]] || exit 92

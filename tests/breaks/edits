@@ -5198,6 +5198,10 @@
 -  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
 +  allowed_named+='proof-services-old.marker.sh'
 
+@ 50.93 tests/prove-services
+-  allowed_named+=' collect-fail.diag collect-failures.log'
++  allowed_named+=' collect-fail.diag'
+
 @ 66.7 core/lib/launchd.rb
 -      ok ? 0 : 1
 +      0

@@ -700,6 +700,9 @@ ps_remove_work() {
   allowed_named+='owner-print.out retained-tool.json live-jobs-before.txt live-jobs-after.txt '
   allowed_named+='install.log remove-sync.log remove-sync-refuse.log lock.out lock.pid '
   allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
+  allowed_named+=' proof-services-old.marker.rb pslowtick.err switch.json.err agent.in collect-restore.tmp collect-state'
+  allowed_named+=' collect-cleanup-state collect-cleanup.out collect-cleanup.err collect-fail.step collect-fail.msg'
+  allowed_named+=' collect-fail.diag collect-failures.log'
   proof_remove_work "$PS_WORK" "$PS_WORK_REAL" "$PS_WORK_TOKEN" '/private/tmp/ug-prove-services.*' .prove-services-owned \
     'remote.git checkout installed-guard installed-matrix' "$allowed_named" 'ssh.sock' || return 1
   PS_WORK=''
