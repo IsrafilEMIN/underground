@@ -170,7 +170,8 @@ pr_sudo_n() {
 pr_agent_run() {
   local user=$1
   shift
-  "$PR_SUDO" -n -u "$user" -- "$@"
+  # The owner's current folder is closed to the agent account; omp needs a folder it can enter.
+  ( cd / && "$PR_SUDO" -n -u "$user" -- "$@" )
 }
 
 pr_check_proof_root_path() {
