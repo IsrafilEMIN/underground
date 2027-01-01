@@ -3349,8 +3349,11 @@ ps_proof_timed_timeout_rollback() {
       abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}" unless status.exitstatus == 1
       break
     end
-  ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" ||
-    ps_die 'pslowtick did not record its timeout before the rollback proof' 1
+  ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" 2>"$PS_WORK/pslowtick.err" || {
+    /bin/cat -- "$PS_WORK/pslowtick.err" >&2
+    ps_die "pslowtick timeout rollback proof: $(/usr/bin/awk 'NR==1' "$PS_WORK/pslowtick.err")" 1
+  }
+  /bin/cat -- "$PS_WORK/pslowtick.err" >&2
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after timeout proof rollback'
   [[ ! -e $(ps_owner_plist pslowtick) && ! -L $(ps_owner_plist pslowtick) ]] ||
     ps_die 'pslowtick plist remains after timeout proof' 1
