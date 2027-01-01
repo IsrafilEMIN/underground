@@ -57,6 +57,13 @@ module UG
       Process.kill(signal, -pid)
     rescue Errno::ESRCH
       nil
+    rescue Errno::EPERM
+      # macOS refuses a group signal once every member has exited unreaped; signal the leader itself then.
+      begin
+        Process.kill(signal, pid)
+      rescue Errno::ESRCH
+        nil
+      end
     end
 
     def stop(pid, grace: 0, status: nil)

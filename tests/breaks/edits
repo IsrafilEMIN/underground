@@ -5653,12 +5653,23 @@
 -      Process.kill(signal, -pid)
 -    rescue Errno::ESRCH
 -      nil
--    end
+-    rescue Errno::EPERM
 +    def signal_group(pid, signal)
 +      Process.kill(signal, -pid)
 +    rescue StandardError
 +      nil
-+    end
++    rescue Errno::EPERM
+
+@ 50.103 core/lib/process.rb
+-    rescue Errno::EPERM
+-      # macOS refuses a group signal once every member has exited unreaped; signal the leader itself then.
+-      begin
+-        Process.kill(signal, pid)
+-      rescue Errno::ESRCH
+-        nil
+-      end
++    rescue Errno::ENOTSUP
++      nil
 
 @ 49.44 core/lib/tools.rb
 -      invalid!("#{where}: version must be given", source) unless item.key?('version')

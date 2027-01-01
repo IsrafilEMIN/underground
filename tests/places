@@ -74,6 +74,7 @@ both|proof declaration table runner|71.1 71.2
 mac|shared primitive contract regressions|40.52 46.6 50.99 52.20
 mac|primitive regressions for safe chains, wish flags, private modes, stdin EPIPE and ESRCH|52.22 52.21 49.43 50.101 50.100
 mac|process output left in the pipe after exit is drained|50.102
+mac|an interrupt during a child run is not replaced by the group-signal EPERM of an exited child|50.103
 mac|sync refuses a login key that the background job cannot use|48.100
 mac|remove-sync removes a loaded tools daemon under the product shell options|48.101
 mac|tools missing version names only the item|49.44

@@ -2818,6 +2818,26 @@ RUBY
   assert_eq 'ok' "$out" 'only ESRCH is ignored when signaling a process group'
 }
 
+t_50_103() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+begin
+  UG::ChildProcess.run(['/usr/bin/true'], env: {}, timeout: 10, max_output: 100) do
+    sleep 0.3
+    raise Interrupt
+  end
+  abort 'the interrupted run returned'
+rescue Interrupt
+  puts 'ok'
+rescue StandardError => e
+  abort "the interrupt was replaced by #{e.class}: #{e.message}"
+end
+RUBY
+) || fail "an interrupted child run lost its interrupt: $out"
+  assert_eq 'ok' "$out" 'an interrupt while the child has exited unreaped reaches the caller'
+}
+
 t_50_102() {
   local out
   out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
