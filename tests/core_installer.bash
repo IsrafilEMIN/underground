@@ -1333,3 +1333,29 @@ EOF
   [[ ! -e $IN47_STORE/demo/1.0.0 ]] || fail 'a failed first install stored a version'
   in47_cleanup_fixture
 }
+
+# The root wrappers check their folders before they trust lib/. A root-owned sticky folder such as
+# /private/tmp may be above the root, but never be the root itself; macOS stat must keep the sticky bit.
+t_47_98() {
+  local sticky=/tmp wrapper defs rc out
+  [[ -d /private/tmp && ! -L /private/tmp ]] && sticky=/private/tmp
+  for wrapper in ug-install-tool ug-tools ug-recover; do
+    defs=$(/usr/bin/awk '
+      /^w_[a-z_]+\(\) \{.*\}$/ { print; next }
+      /^w_[a-z_]+\(\) \{/ { keep = 1 }
+      keep { print }
+      keep && /^}$/ { keep = 0 }
+    ' "$UG_REPO_ROOT/core/bin/$wrapper") || fail "cannot read the $wrapper checks"
+    rc=0
+    out=$(/bin/bash -c "$defs"'
+      expected_uid=0
+      w_check_ancestors "$1"' _ "$sticky" 2>&1) || rc=$?
+    assert_eq 0 "$rc" "$wrapper accepts the root-owned sticky folder $sticky above its root ($out)"
+    rc=0
+    out=$(/bin/bash -c "$defs"'
+      expected_uid=0
+      w_check_dir "$1"' _ "$sticky" 2>&1) || rc=$?
+    assert_eq 77 "$rc" "$wrapper refuses the sticky folder $sticky as its own folder"
+    assert_contains 'writable by' "$out" "$wrapper names the writable folder"
+  done
+}

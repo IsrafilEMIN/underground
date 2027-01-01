@@ -5846,3 +5846,15 @@
 @ 47.97 tests/prove-recovery
 -  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") unless raw.include?(expected)
 +  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") if false
+
+@ 47.98 core/bin/ug-install-tool
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 47.98 core/bin/ug-tools
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 47.98 core/bin/ug-recover
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null

@@ -16,7 +16,7 @@ expected_uid=0
 w_os() { /usr/bin/uname -s 2>/dev/null; }
 w_stat() {
   if [[ $(w_os) == Darwin ]]; then
-    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
   else
     /usr/bin/stat -c '%u %a' -- "$1" 2>/dev/null
   fi
