@@ -120,7 +120,7 @@ t_47_86() {
   ug_mktemp_dir
   pri_fixture "$UG_TMPDIR"
   local token=abcdef0123456789abcdef0123456789
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local root=/private/tmp/ug-prove-recovery.AbCd1234
   local stage=$UG_TMPDIR/config-stage
   local rc=0 out
@@ -160,7 +160,13 @@ t_47_87() {
   [[ ! -e $stage ]] || fail 'refused generation left a stage folder'
   rc=0
   out=$(pri_call pr_write_proof_config "$stage" /private/tmp/ug-prove-recovery.AbCd1234 \
-    omp-proof-abcdef012345 underground "$PRI_OLD" latest \
+    gh underground "$PRI_OLD" "$PRI_NEW" "$PRI_OLD_SHA" "$PRI_NEW_SHA" "$token" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'another real tool name is refused'
+  assert_contains 'tool name is not safe' "$out" 'the other-tool refusal names the tool'
+  [[ ! -e $stage ]] || fail 'refused generation left a stage folder after the other-tool refusal'
+  rc=0
+  out=$(pri_call pr_write_proof_config "$stage" /private/tmp/ug-prove-recovery.AbCd1234 \
+    omp underground "$PRI_OLD" latest \
     "$PRI_OLD_SHA" "$PRI_NEW_SHA" "$token" 2>&1) || rc=$?
   assert_eq 1 "$rc" 'a non-exact version is refused'
   [[ ! -e $stage ]] || fail 'refused generation left a stage folder after the version refusal'
@@ -170,7 +176,7 @@ t_47_88() {
   ug_mktemp_dir
   pri_fixture "$UG_TMPDIR"
   local base=$UG_TMPDIR/daemon
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   mkdir -p "$base/owner" "$base/wish"
   chmod 700 "$base/owner"
@@ -208,7 +214,7 @@ RUBY
 
 t_47_89() {
   ug_mktemp_dir
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local old=19.8.9 new=19.8.12
   local commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   local request=$(printf 'f%.0s' {1..64})
@@ -248,7 +254,7 @@ RUBY
 
 t_47_90() {
   ug_mktemp_dir
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local old=19.8.9 new=19.8.12
   local digest=$(printf 'a%.0s' {1..64})
   local meta=$UG_TMPDIR/recovery.json

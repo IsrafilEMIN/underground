@@ -8,8 +8,9 @@
 # The proof reuses the proof-marked account and retained OMP releases left by
 # tests/prove-tools. It installs the sync/tools runtime through the sourced
 # tests/prove-tools helpers, then proves recovery in a separate root-owned
-# proof root under /private/tmp and a unique agent data folder under
-# /Users/<agent>/.local/state/ug-data/omp-proof-<token>:
+# proof root under /private/tmp and the agent data folder
+# /Users/<agent>/.local/state/ug-data/omp, which must not exist yet (before the migration only).
+# The installer accepts only the name that the real binary reports, so the proof tool is named omp:
 #
 # - real retained OMP 19.8.9 and 19.8.12 release files are copied into the
 #   isolated root; /opt/underground/tools, its current links, wish selection,
@@ -53,7 +54,6 @@ source "$PR_REPO/tests/prove-tools" || {
 PR_RUBY=/usr/bin/ruby
 PR_SUDO=/usr/bin/sudo
 PR_PROOF_PREFIX=${PR_PROOF_PREFIX:-/private/tmp/ug-prove-recovery.}
-PR_TOOL_PREFIX=omp-proof-
 PR_WAIT_LIMIT=120
 PR_OK=1
 
@@ -365,7 +365,7 @@ bad!('stage folder is missing or a link') if stage.nil? || stage.empty? || stage
 bad!('root is not an absolute path') unless root.is_a?(String) && root.start_with?('/') &&
   /\A[A-Za-z0-9._\/-]+\z/.match?(root) && !root.include?('..') &&
   !root.include?('//') && !root.end_with?('/')
-bad!('proof config tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+bad!('proof config tool name is not safe') unless tool == 'omp'
 bad!('account name is not safe') unless account.match?(/\A[a-z][a-z0-9_-]{0,30}\z/) &&
   !%w[ root _ugstage ].include?(account)
 bad!('old version is not exact') unless oldv.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/) &&
@@ -774,7 +774,7 @@ def bad!(message)
 end
 
 bad!('commit is not 40 lowercase hex') unless commit.is_a?(String) && commit.match?(/\A[0-9a-f]{40}\z/)
-bad!('tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+bad!('tool name is not safe') unless tool == 'omp'
 bad!('version is not exact') unless version.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/) &&
   !%w[current latest].include?(version.downcase)
 bad!('sha256 is not 64 lowercase hex') unless sha.match?(/\A[0-9a-f]{64}\z/)
@@ -1259,7 +1259,7 @@ pr_prepare_agent_data() {
   done
   path="$home/.local/state/ug-data/$PR_TOOL"
   if pr_agent_run "$account" /usr/bin/stat -f '%u' -- "$path" >/dev/null 2>&1; then
-    printf 'unique agent data folder %s already exists\n' "$path" >&2
+    printf 'agent data folder %s already exists; this proof runs only before the migration\n' "$path" >&2
     return 77
   fi
   pr_agent_run "$account" /bin/mkdir -m 700 -- "$path" || return 1
@@ -1623,7 +1623,8 @@ pr_main() {
   mkdir -p "$PR_STAGE" || pr_die 'cannot make the proof staging folder' 1
   chmod 700 "$PR_STAGE" || pr_die 'cannot protect the proof staging folder' 1
 
-  PR_TOOL="${PR_TOOL_PREFIX}${work_token:0:12}"
+  # The installer checks the name that the binary reports (omp/<version>); the root and data folder stay isolated.
+  PR_TOOL=omp
   PR_COMMIT=$("$RUBY" -rsecurerandom -e 'print SecureRandom.hex(20)') || pr_die 'cannot generate a proof commit id' 1
   [[ $PR_COMMIT =~ ^[0-9a-f]{40}$ ]] || pr_die 'generated proof commit id is invalid' 1
   PR_AGENT_DATA="/Users/$account_name/.local/state/ug-data/$PR_TOOL"

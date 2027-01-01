@@ -1986,7 +1986,7 @@
 +  cache:
 
 @ 47.87 tests/prove-recovery
--bad!('proof config tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+-bad!('proof config tool name is not safe') unless tool == 'omp'
 +bad!('proof config tool name is not safe') if false
 
 @ 47.88 tests/prove-recovery
