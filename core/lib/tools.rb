@@ -17,6 +17,7 @@ module UG
     IPV6_RE = /\A\[?[0-9A-Fa-f:.]+\]?\z/
 
     KINDS = %w[bin tar tar.gz zip].freeze
+    IDENTITIES = %w[version checksum].freeze
     LIFECYCLE_STATES = %w[active archived absent].freeze
     RESERVED_NAMES = %w[result.json install.log].freeze
     ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
@@ -93,6 +94,10 @@ module UG
 
     def self.valid_kind?(value)
       string_field?(value) && KINDS.include?(value)
+    end
+
+    def self.valid_identity?(value)
+      string_field?(value) && IDENTITIES.include?(value)
     end
 
     def self.valid_lifecycle_state?(value)
@@ -173,7 +178,7 @@ module UG
     end
 
     def self.install_check(args)
-      name, version, url, sha256, kind, strip, program, seconds, given, *words = args
+      name, version, url, sha256, kind, strip, program, seconds, identity, given, *words = args
       return 'name' unless string_field?(name) && NAME_RE.match?(name)
       return 'reserved-name' if RESERVED_NAMES.include?(name)
       checks = [
@@ -181,7 +186,8 @@ module UG
         ['kind', valid_kind?(kind)],
         ['strip', string_field?(strip) && %w[0 1].include?(strip) && !strip_conflict?(strip.to_i, kind)],
         ['program', valid_program_path?(program)],
-        ['seconds', string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/) && valid_test_seconds?(Integer(seconds, 10))]
+        ['seconds', string_field?(seconds) && seconds.match?(/\A[1-9][0-9]*\z/) && valid_test_seconds?(Integer(seconds, 10))],
+        ['identity', valid_identity?(identity)]
       ]
       bad = checks.find { |_, ok| !ok }
       return bad[0] if bad
@@ -302,6 +308,9 @@ module UG
     def self.validate_entry(item, index, source)
       where = "item #{index + 1}"
       invalid!("#{where} must be a map", source) unless item.is_a?(Hash)
+      identity = item.fetch('identity', 'version')
+      # identity is a known field validated below, separate from ENTRY_FIELDS.
+      item = item.reject { |key, _| key == 'identity' }
       check_map_keys!(item, ENTRY_FIELDS, source, where)
       name = item['name']
       invalid!("#{where}: name must be a lowercase name, not a reserved store name", source) unless valid_name?(name)
@@ -341,8 +350,12 @@ module UG
       unless valid_test_seconds?(test_seconds)
         invalid!("#{context}: test_seconds must be a whole number from 1 to 120", source)
       end
-      entry.merge('program' => program, 'strip' => strip, 'test' => test.map(&:dup),
-                  'test_seconds' => test_seconds, 'state' => state)
+      invalid!("#{context}: identity must be version or checksum", source) unless valid_identity?(identity)
+      entry.merge!('program' => program, 'strip' => strip, 'test' => test.map(&:dup),
+                   'test_seconds' => test_seconds)
+      entry['identity'] = identity unless identity == 'version'
+      entry['state'] = state
+      entry
     end
 
     def self.validate_entries(list, source)

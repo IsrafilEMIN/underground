@@ -295,6 +295,7 @@ module UG
         '--store', @tools_dir, '--stage-user', @stage_user
       ]
       args << '--stage-only' if stage_only
+      args << '--identity' << tool['identity'] if tool['identity'] == 'checksum'
       tool['test'].each { |word| args << '--test' << word }
       env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
       status, _, raw = ChildProcess.run(args, env: env, chdir: '/', timeout: nil, max_output: 0,
