@@ -117,7 +117,8 @@ if (( approve_set )); then
   [[ -n $approve && $approve =~ ^[0-9a-f]{64}$ ]] || ug_stop ug-setup settings 'withdrawal plan id is not valid'
   (( ${cfg_sync:-0} )) || ug_stop ug-setup refused 'nothing connected to withdraw; add source to host.yml'
   sync_bin=$cfg_folder/bin/ug-sync
-  [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed; run ug-setup once without --approve-withdrawal'
+  # A failed install takes sync back but keeps the delivered config, so the preview then runs from this source tree.
+  [[ -x $sync_bin ]] || sync_bin=$src/bin/ug-sync
   setup_preview_get "$sync_bin" --check --json --config "$config" 2>/dev/null || { setup_preview_error "$preview" "$rc"; exit "$rc"; }
   msg=''
   msg=$(UG_PREVIEW="$preview" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'

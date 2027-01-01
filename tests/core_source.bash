@@ -397,7 +397,7 @@ module UG
     def initialize(config)
       @home = File.join(config['account']['folder'], 'agent-home')
     end
-    def apply(old_links, fresh_links, check: false)
+    def apply(old_links, fresh_links, check: false, store: nil)
       old_map = old_links || {}
       new_map = fresh_links || {}
       return [] if check
@@ -1796,6 +1796,49 @@ YAML
   [[ ! -e "$CS_PROD/agent-home/.config/gone.txt" && ! -L "$CS_PROD/agent-home/.config/gone.txt" ]] || fail 'the withdrawn link remains in the agent home'
   assert_eq 'keep' "$(<"$CS_PROD/agent-home/.config/keep.txt")" 'the remaining link still reads its content'
   [[ ! -e "$approval" ]] || fail 'the committed withdrawal did not consume the approval'
+}
+
+t_41_22() {
+  cs_fixture
+  printf '%s\n' 'places:' '  - from: item.txt' '    to: .config/item.txt' >"$CS_WORK/places.yml"
+  printf '%s' 'good' >"$CS_WORK/item.txt"
+  cs_publish one
+  cs_clone_source
+  cs_request preview "$CS_CLONE" main "$CS_DATA" nil
+  cs_run
+  assert_eq '' "$(cs_error_field code)" 'a local source that places a link previews'
+  assert_eq "$CS_TIP" "$(cs_preview_field commit)" 'the preview names the commit'
+  assert_eq '[".config/item.txt"]' "$(cs_preview_field placed)" 'the preview names the linked item'
+}
+
+t_41_23() {
+  cs_fixture
+  printf '%s\n' 'places:' '  - from: keep.txt' '  - from: gone.txt' >"$CS_WORK/places.yml"
+  printf '%s' 'keep' >"$CS_WORK/keep.txt"
+  printf '%s' 'gone' >"$CS_WORK/gone.txt"
+  cs_publish one
+  cs_prod_install
+  cs_prod_config "file://${CS_REMOTE#file://}" main
+  cs_prod_run --json
+  assert_eq '0' "$CS_PROD_RC" "the first delivery succeeds: $CS_PROD_OUT"
+  printf '%s\n' 'places:' '  - from: keep.txt' >"$CS_WORK/places.yml"
+  cs_publish two
+  cs_prod_run --check --json
+  cs_save_prod_out
+  local plan tree=$CS_BASE/tree/core approval=$CS_PROD_OWNER/withdrawal-approval.json rc=0
+  plan=$(cs_file_get "$CS_PROD_JSON" withdrawal.plan_id)
+
+  mkdir -p "$tree" || fail 'cannot make the unpacked source tree'
+  mv "$CS_PROD/bin" "$CS_PROD/lib" "$tree/" || fail 'cannot take the installed sync back'
+  "$tree/bin/ug-setup" --config "$CS_PROD_CONFIG" --approve-withdrawal "${plan//[0-9a-f]/0}" \
+    >/dev/null 2>"$CS_PROD_SETUP_ERR" || rc=$?
+  assert_eq '78' "$rc" 'a wrong plan is refused without an installed sync'
+  [[ ! -e $approval ]] || fail 'the wrong plan wrote an approval'
+  rc=0
+  "$tree/bin/ug-setup" --config "$CS_PROD_CONFIG" --approve-withdrawal "$plan" \
+    >/dev/null 2>"$CS_PROD_SETUP_ERR" || rc=$?
+  assert_eq '0' "$rc" "the approval works without an installed sync: $(<"$CS_PROD_SETUP_ERR")"
+  assert_eq "$plan" "$(cs_file_get "$approval" plan_id)" 'the approval records the previewed plan'
 }
 
 t_41_20() {

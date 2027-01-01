@@ -2191,8 +2191,8 @@
 +  : || return 1
 
 @ 48.18 core/lib/sync-setup.bash
--    elsif d["state"] == "attention" && d["messages"].length == 1
-+    elsif d["state"] == "attention"
+-      ok = d["messages"].all? do |m|
++      ok = d["messages"].any? do |m|
 
 @ 48.19 core/lib/sync-setup.bash
 -  ug_made=(); ug_sync_created_dirs=(); ug_sync_created_files=()
@@ -5567,6 +5567,18 @@
 @ 71.2 tests/proof-lib/ssh.bash
 -  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" </dev/null
 +  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
+
+@ 41.22 core/lib/places.rb
+-      moved = UG::Links.new(@config).apply(old_links, new_links, check: check, store: @store)
++      moved = UG::Links.new(@config).apply(old_links, new_links, check: check)
+
+@ 41.23 core/bin/ug-setup
+-  [[ -x $sync_bin ]] || sync_bin=$src/bin/ug-sync
++  [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed'
+
+@ 48.102 core/lib/sync-setup.bash
+-        "moved" => [/\Athe sync moved [0-9]+ existing item\(s\) aside\z/,
++        "other" => [/\Athe sync moved [0-9]+ existing item\(s\) aside\z/,
 
 @ 48.101 core/lib/tools-setup.bash
 -  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon

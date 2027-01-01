@@ -2730,7 +2730,7 @@ module UG
     end
 
     def call_links(old_links, new_links, check)
-      moved = UG::Links.new(@config).apply(old_links, new_links, check: check)
+      moved = UG::Links.new(@config).apply(old_links, new_links, check: check, store: @store)
       unless moved.is_a?(Array)
         raise UG::Error.new(70, 'places-links', 'the links helper gave an unexpected answer',
                             'read the log and fix the program')

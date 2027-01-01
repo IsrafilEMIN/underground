@@ -9,7 +9,7 @@ module UG
     def initialize(config)
       @config = config
     end
-    def apply(old_links, new_links, check: false)
+    def apply(old_links, new_links, check: false, store: nil)
       calls = ENV['CP_CALLS']
       if calls
         list = File.exist?(calls) ? JSON.parse(File.read(calls)) : []

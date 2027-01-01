@@ -484,6 +484,26 @@ t_48_17() {
   assert_eq 1 "$(ctsetup_json_format "$CA_FS/opt/underground/wish/tools.json")" 'the retained wish stays after re-enable'
 }
 
+t_48_102() {
+  csetup_fixture
+  local pub=$CA_T/underground.json
+  local held='{"id":"held","text":"the sync held back 2 item(s)","do":"install the required tool or fix places.yml, then run: ug-sync","since":"2026-12-26T00:00:00Z"}'
+  local moved='{"id":"moved","text":"the sync moved 1 existing item(s) aside","do":"check the moved files in the agent home, then run: ug-sync","since":"2026-12-26T00:00:00Z"}'
+  local failed='{"id":"sync-failed","text":"the sync failed","do":"check the log","since":"2026-12-26T00:00:00Z"}'
+  ctsetup_attention() {
+    printf '{"format":1,"program":"underground","state":"attention","facts":[{"name":"delivered commit","text":"%s"}],"messages":[%s]}\n' \
+      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "$1" >"$pub" || fail 'cannot write the status'
+  }
+  ctsetup_attention "$moved"
+  ug_sync_published_ok "$pub" || fail 'a delivery that moved an existing file aside is accepted'
+  ctsetup_attention "$held,$moved"
+  ug_sync_published_ok "$pub" || fail 'a delivery with held and moved items is accepted'
+  ctsetup_attention "$moved,$failed"
+  if ug_sync_published_ok "$pub"; then fail 'moved plus a failure is refused'; fi
+  ctsetup_attention "${moved/moved 1 existing/lost 1 existing}"
+  if ug_sync_published_ok "$pub"; then fail 'arbitrary moved text is refused'; fi
+}
+
 t_48_18() {
   csetup_fixture
   local pub=$CA_T/underground.json

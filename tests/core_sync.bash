@@ -89,7 +89,7 @@ t_46_4() {
 
 csy_install_without_links() {
   csy_install
-  printf '\n%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >>"$CS_ROOT/lib/links.rb"
+  printf '\n%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:, store: nil); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >>"$CS_ROOT/lib/links.rb"
 }
 
 t_46_5() {

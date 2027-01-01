@@ -285,10 +285,17 @@ begin
   if d["facts"].any? { |f| f["name"] == "delivered commit" && f["text"].match?(/\A[0-9a-f]{40}\z/) }
     if d["state"] == "ok" && d["messages"].empty?
       ok = true
-    elsif d["state"] == "attention" && d["messages"].length == 1
-      m = d["messages"].first
-      ok = m["id"] == "held" && m["text"].match?(/\Athe sync held back [0-9]+ item\(s\)\z/) &&
-           m["do"] == "install the required tool or fix places.yml, then run: ug-sync" && !m["since"].empty?
+    elsif d["state"] == "attention" && !d["messages"].empty?
+      delivered = {
+        "held" => [/\Athe sync held back [0-9]+ item\(s\)\z/,
+                   "install the required tool or fix places.yml, then run: ug-sync"],
+        "moved" => [/\Athe sync moved [0-9]+ existing item\(s\) aside\z/,
+                    "check the moved files in the agent home, then run: ug-sync"]
+      }
+      ok = d["messages"].all? do |m|
+        text, action = delivered[m["id"]]
+        text && m["text"].match?(text) && m["do"] == action && !m["since"].empty?
+      end
     end
   end
   exit(ok ? 0 : 1)
