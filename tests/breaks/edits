@@ -6025,3 +6025,11 @@
 @ 76.4 core/lib/services.rb
 -          desired[name] = with_sandbox_permission(desired[name]) if desired[name]
 +          desired[name] = with_sandbox_permission(desired[name]) if desired[name] && !desired[name]['held']
+
+@ 76.5 core/lib/services.rb
+-        withdraw_sandbox_permissions
++        # no withdrawal
+
+@ 76.6 core/bin/ug-sync
+-      return unless result || recovered || engine.sandbox_permission_withdrawn?
++      return unless result || recovered

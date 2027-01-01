@@ -122,8 +122,11 @@ module UG
     private
 
     def finish_services(result, recovered, check)
-      return if check || !(result || recovered)
-      services = Services::Engine.new(@config, @data, @store).apply(lock: true)
+      return if check
+      engine = Services::Engine.new(@config, @data, @store)
+      # A failed delivery must not keep a permission that the owner took back.
+      return unless result || recovered || engine.sandbox_permission_withdrawn?
+      services = engine.apply(lock: true)
       result['services'] = services if result
     rescue Error => e
       raise e if result && e.code == 75 && e.id == 'services-busy'

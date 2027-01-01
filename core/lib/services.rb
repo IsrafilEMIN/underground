@@ -759,6 +759,7 @@ module UG
       end
 
       def apply_inner(commit:)
+        withdraw_sandbox_permissions
         enabled = enabled_names
         prev_applied = read_applied
         commit = current_commit if commit.nil?
@@ -963,6 +964,25 @@ module UG
 
       def unsandboxed_name?(name)
         Array(@config['unsandboxed_services']).include?(name)
+      end
+
+      def sandbox_permission_withdrawn?
+        read_applied['jobs'].any? { |name, spec| spec['unsandboxed'] == true && !unsandboxed_name?(name) }
+      end
+
+      # Runs before every step that can fail, so the next start is in the sandbox in any case.
+      def withdraw_sandbox_permissions
+        { 'services.json' => 0o600, 'services-agent.json' => 0o444 }.each do |file, mode|
+          path = File.join(@store, file)
+          doc = Files.read_json(path, 2_097_152)
+          next unless doc.is_a?(Hash) && doc['services'].is_a?(Array)
+          stale = doc['services'].select do |item|
+            item.is_a?(Hash) && item['unsandboxed'] == true && !unsandboxed_name?(item['name'])
+          end
+          next if stale.empty?
+          stale.each { |item| item.delete('unsandboxed') }
+          Files.write(path, JSON.generate(doc) + "\n", mode)
+        end
       end
 
       # Decided on every sync, so a kept definition of a held service loses a permission that was taken back.

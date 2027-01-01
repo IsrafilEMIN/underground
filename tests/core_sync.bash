@@ -171,3 +171,26 @@ t_46_8() {
   assert_eq 78 "$rc" 'case-folded duplicate grants are refused'
   assert_contains 'missing or invalid secret_grants' "$out" 'the duplicate grant is named'
 }
+
+t_76_6() {
+  csy_install
+  cat >>"$CS_ROOT/lib/services.rb" <<'RUBY' || fail 'cannot install the services observer'
+module UG
+  module Services
+    class Engine
+      def initialize(*); end
+      def sandbox_permission_withdrawn?; ENV['CS_WITHDRAWN'] == '1'; end
+      def apply(**); File.write(ENV.fetch('CS_APPLIED'), 'applied'); {}; end
+    end
+  end
+end
+RUBY
+  export CS_APPLIED=$CS_DIR/applied
+  csy_run
+  [[ $CS_RC != 0 ]] || fail 'the delivery from a missing source succeeded'
+  [[ ! -e $CS_APPLIED ]] || fail 'a failed delivery updated the services without a reason'
+  export CS_WITHDRAWN=1
+  csy_run
+  [[ $CS_RC != 0 ]] || fail 'the delivery from a missing source succeeded'
+  [[ -e $CS_APPLIED ]] || fail 'a failed delivery kept a permission that the owner took back'
+}

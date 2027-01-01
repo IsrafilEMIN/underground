@@ -58,7 +58,9 @@ unsandboxed_services:
 - The list holds at most 20 service names. Only the owner can change it; `services.yml` has no such field.
 - The permission is valid only while the service runs the pinned tool of the same name (`run: ["tool:omp-automation/...", ...]`). Another program under that name is an error, and the runner keeps it in the sandbox.
 - The service then has the full access of the agent account: its files, its logins and the network. The wall between the accounts stays.
-- Status shows `on (always), without the sandbox`. Each sync checks the list again. When a name is taken out, an `always` service restarts inside the sandbox.
+- The permission follows the tool name, not one exact release. Whoever can push to the config repo can change the release in `tools.yml`, its arguments, its settings and its jobs, so list a name only when you trust that repo.
+- Status shows `on (always), without the sandbox`. Each sync checks the list again, also when the delivery fails. When a name is taken out, an `always` service restarts inside the sandbox. A run of another service that is already going ends by itself, and its next start is in the sandbox. Programs that the service started or installed outside Underground are not removed.
+- Before you go back to a release that does not know this setting, take it out of `host.yml` and wait for one successful sync.
 
 ### Service secrets
 

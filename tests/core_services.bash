@@ -3100,3 +3100,32 @@ t_76_4() {
   assert_eq nil "$(s76_field unsandboxed)" 'a held service loses a permission that the owner took back'
   [[ $held != "$permitted" ]] || fail 'the running job does not restart after the permission is taken back'
 }
+
+t_76_5() {
+  s76_fixture
+  s76_manifest on_call alpha
+  SV_UNSANDBOXED=alpha sv_engine_run "$SV_COMMIT" alpha
+  assert_eq true "$(s76_field unsandboxed)" 'the permitted service is marked'
+  local out
+  cat >"$SV_T/withdraw.rb" <<'RUBY'
+require 'services'
+root = ENV['SV_ROOT']
+config = { 'account' => { 'name' => 'underground', 'owner' => 'owner', 'folder' => root }, 'unsandboxed_services' => ARGV }
+engine = UG::Services::Engine.new(config, File.join(root, 'owner'), File.join(root, 'config'))
+def engine.current_commit; raise UG::Error.new(1, 'stub', 'a later step fails'); end
+puts engine.sandbox_permission_withdrawn?
+begin
+  engine.apply(lock: false)
+rescue UG::Error => e
+  puts e.message
+end
+RUBY
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/withdraw.rb" alpha) || fail "the check crashed: $out"
+  assert_eq $'false\na later step fails' "$out" 'a permission that the owner keeps is not withdrawn'
+  assert_eq true "$(s76_field unsandboxed)" 'the kept permission stays'
+  out=$(/usr/bin/ruby -r "$SV_T/etc.rb" -I "$UG_REPO_ROOT/core/lib" "$SV_T/withdraw.rb") || fail "the check crashed: $out"
+  assert_eq $'true\na later step fails' "$out" 'a permission that the owner took back is seen'
+  s76_run
+  assert_eq 'write:no net:no' "$(<"$SV_T/run.out")" 'the next start is in the sandbox although the update failed'
+  kill "$S76_PID"
+}
