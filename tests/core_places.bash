@@ -2709,6 +2709,7 @@ YAML
   cp_run 0
   cp_ok
   assert_eq 'a' "$(<"$CP_STORE/$CP_COMMIT/a.txt")" 'values without tokens keep the source bytes'
+}
 
 t_74_2() {
   cp_fixture

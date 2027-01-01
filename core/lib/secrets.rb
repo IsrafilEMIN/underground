@@ -326,6 +326,11 @@ module UG
         secret_error!(77, 'secret-unsafe', 'the secret key store is not safe')
       end
       path = File.join(dir, name)
+      key_st = Files.lstat(path)
+      if key_st.nil?
+        secret_error!(78, 'secret-settings', 'the service secret is missing',
+                      'ask the owner to grant the key and run ug-sync')
+      end
       status = file_status(path, uid: nil, mask: 0o077, max: SECRET_MAX)
       unless status == :ok
         if %i[missing empty].include?(status)
@@ -337,7 +342,7 @@ module UG
           secret_error!(77, 'secret-unsafe', 'the service secret is not a closed owner file')
         end
       end
-      raw = Files.read(path, SECRET_MAX)
+      raw = Files.read(path, SECRET_MAX, before: key_st)
       secret_error!(77, 'secret-unsafe', 'the service secret cannot be read') unless raw
       raw = raw.byteslice(0, raw.bytesize - 1) if raw.end_with?("\n")
       if raw.empty?
