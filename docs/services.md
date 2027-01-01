@@ -46,6 +46,20 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `env` | Optional map of at most 100 short environment variables (`[A-Za-z_][A-Za-z0-9_]*` names, printable values up to 500 characters). Code-loading variables are checked at launch like native settings; an untrusted code search path is refused with `77` (`untrusted code search path`, action `remove the untrusted code search path`). |
 | `secret_env` | Optional map of at most 100 environment variables to opaque host secret grant key names; see below. |
 
+### Services without the sandbox
+
+Every `as: agent` service runs in a sandbox without network access, and it can write only inside its declared state and cache folders. A program that needs more, such as a job scheduler, needs the owner's permission in `host.yml`:
+
+```yaml
+unsandboxed_services:
+  - omp-automation
+```
+
+- The list holds at most 20 service names. Only the owner can change it; `services.yml` has no such field.
+- The permission is valid only while the service runs the pinned tool of the same name (`run: ["tool:omp-automation/...", ...]`). Another program under that name is an error, and the runner keeps it in the sandbox.
+- The service then has the full access of the agent account: its files, its logins and the network. The wall between the accounts stays.
+- Status shows `on (always), without the sandbox`. Each sync checks the list again. When a name is taken out, an `always` service restarts inside the sandbox.
+
 ### Service secrets
 
 `secret_env` maps environment variable names to opaque keys in the host `secret_grants` map, for

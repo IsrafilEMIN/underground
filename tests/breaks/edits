@@ -6009,3 +6009,19 @@
 
 @ 74.7 core/lib/services.rb
 -        spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?
+
+@ 76.1 core/lib/sync.rb
+-    invalid('unsandboxed_services') unless valid && raw.uniq.length == raw.length
++    invalid('unsandboxed_services') unless raw.is_a?(Array)
+
+@ 76.2 core/lib/services.rb
+-        allowed = spec['as'] == 'agent' && unsandboxed_name?(spec['name']) &&
++        allowed = spec['as'] == 'agent' &&
+
+@ 76.3 core/lib/services.rb
+-        return nil if entry['unsandboxed'] == true && Services.runs_own_tool?(@root, entry['name'], entry['argv'])
++        return nil if entry['unsandboxed'] == true
+
+@ 76.4 core/lib/services.rb
+-          desired[name] = with_sandbox_permission(desired[name]) if desired[name]
++          desired[name] = with_sandbox_permission(desired[name]) if desired[name] && !desired[name]['held']

@@ -442,6 +442,11 @@ module UG
       tool_parts(root, arg)&.first
     end
 
+    # The owner's permission holds only while the service runs the pinned tool of the same name.
+    def self.runs_own_tool?(root, name, argv)
+      !name.nil? && tool_name(root, Array(argv).first) == name
+    end
+
     def self.job_digest(spec, root = nil)
       tools = {}
       if root.is_a?(String) && spec['argv'].is_a?(Array)
@@ -459,6 +464,7 @@ module UG
         'requires' => requires, 'log' => spec['log'], 'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
       data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
+      data['unsandboxed'] = true if spec['unsandboxed'] == true
       data['secret_env'] = spec['secret_env'] if spec['secret_env'].is_a?(Hash) && !spec['secret_env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
     end
@@ -676,7 +682,8 @@ module UG
         'log' => PRINTABLE_SPEC.merge(allow_nil: true), 'commit' => COMMIT_SPEC,
         'enabled' => { type: 'boolean', value: true, required: true }, 'held' => { type: 'boolean' },
         'error' => PRINTABLE_SPEC.merge(allow_nil: true),
-        'job_digest' => { type: 'string', allow_nil: true, pattern: DIGEST_RE }
+        'job_digest' => { type: 'string', allow_nil: true, pattern: DIGEST_RE },
+        'unsandboxed' => { type: 'boolean' }
       }.freeze
 
       def load_doc!(path, max, label, fields)
@@ -813,9 +820,10 @@ module UG
             mark_error.call(name, spec['error'])
           else
             desired[name] = spec
-            facts << { 'name' => "service #{name}", 'text' => service_summary(spec) }
+            facts << { 'name' => "service #{name}", 'text' => service_summary(with_sandbox_permission(spec)) }
             states[name] = { 'state' => 'on', 'when' => spec['when_kind'] }
           end
+          desired[name] = with_sandbox_permission(desired[name]) if desired[name]
           if desired[name]
             built = desired[name].dup
             built['enabled'] = enabled.include?(name)
@@ -830,6 +838,7 @@ module UG
           item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
           item['secret_env'] = built['secret_env'] if built['secret_env'].is_a?(Hash) && !built['secret_env'].empty?
           item['tool_versions'] = built['tool_versions'] if built['tool_versions']
+          item['unsandboxed'] = true if built['unsandboxed'] == true
           if %w[every at].include?(built['when_kind'])
             item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
           end
@@ -945,11 +954,34 @@ module UG
         spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
         spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?
         spec['tool_versions'] = versions unless versions.empty?
+        if unsandboxed_name?(name) && as == 'agent' && !Services.runs_own_tool?(@root, name, argv)
+          return fail_spec.call("unsandboxed_services in host.yml allows #{name} only as the program of the tool #{name}")
+        end
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
       end
 
+      def unsandboxed_name?(name)
+        Array(@config['unsandboxed_services']).include?(name)
+      end
+
+      # Decided on every sync, so a kept definition of a held service loses a permission that was taken back.
+      def with_sandbox_permission(spec)
+        allowed = spec['as'] == 'agent' && unsandboxed_name?(spec['name']) &&
+                  Services.runs_own_tool?(@root, spec['name'], spec['argv'])
+        return spec if (spec['unsandboxed'] == true) == allowed
+        out = spec.reject { |key, _value| key == 'unsandboxed' }
+        out['unsandboxed'] = true if allowed
+        out['job_digest'] = Services.job_digest(out, @root) if out['when_kind'] == 'always'
+        out
+      end
+
       def service_summary(spec)
+        return "#{schedule_summary(spec)}, without the sandbox" if spec['unsandboxed'] == true
+        schedule_summary(spec)
+      end
+
+      def schedule_summary(spec)
         return 'on (always)' if spec['when_kind'] == 'always'
         return "on (every #{spec['interval']}s)" if spec['when_kind'] == 'every'
         return 'on (on call)' unless spec['when_kind'] == 'at'
@@ -1689,6 +1721,7 @@ module UG
 
       def confinement_for(entry, home)
         return nil unless @role == 'agent'
+        return nil if entry['unsandboxed'] == true && Services.runs_own_tool?(@root, entry['name'], entry['argv'])
         layout = writable_layout!(entry, home)
         tools = entry_tools(entry)
         roots = (layout['state'] + layout['cache']).uniq

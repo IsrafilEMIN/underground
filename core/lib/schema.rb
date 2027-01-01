@@ -14,7 +14,7 @@ module UG
     end
 
     HOST_FIELDS = %w[account source branch every git_auth alert secrets secret_grants
-                     validators security_rules key_dir log_days proxy_port sync_at_boot].freeze
+                     validators security_rules unsandboxed_services key_dir log_days proxy_port sync_at_boot].freeze
     ACCOUNT_FIELDS = %w[name owner folder login_keys].freeze
     DEFAULT_FOLDER = '/opt/underground'.freeze
 

@@ -458,6 +458,7 @@ root = ENV['SV_ROOT']
 account = { 'name' => 'underground', 'owner' => 'owner', 'folder' => root, 'login_keys' => [File.join(ENV['SV_T'], 'id_test.pub')] }
 config = { 'account' => account, 'source' => 'file:///tmp/example.git', 'branch' => 'next' }
 config['proxy_port'] = ENV['SV_PROXY'].to_i if ENV['SV_PROXY'].to_s =~ /\A[0-9]+\z/
+config['unsandboxed_services'] = ENV['SV_UNSANDBOXED'].split(',') if ENV.key?('SV_UNSANDBOXED')
 commit = ARGV[0]
 enabled = ARGV[1].to_s.split(',').reject(&:empty?)
 data = File.join(root, 'owner')
@@ -2987,4 +2988,115 @@ t_74_7() {
     'a changed secret_env declaration reaches the runtime manifest'
   [[ $(printf '%s' "$item" | sv_jget definition_digest) != "$digest1" ]] ||
     fail 'a changed secret_env declaration kept the same definition digest'
+}
+
+# A tool that reports what the sandbox lets it do: a file in its home and a loopback connection.
+s76_fixture() {
+  sv_runner_fixture
+  export SV_AS=agent
+  local tool i
+  for tool in alpha beta; do
+    mkdir -p "$SV_ROOT/tools/$tool/1.0/bin" || fail 'cannot make the tool'
+    ln -s 1.0 "$SV_ROOT/tools/$tool/current" || fail 'cannot select the tool'
+    cat >"$SV_ROOT/tools/$tool/1.0/bin/$tool" <<'TOOL' || fail 'cannot write the tool'
+#!/bin/sh
+if (printf x >"$HOME/made-by-service") 2>/dev/null; then printf 'write:yes '; else printf 'write:no '; fi
+if /usr/bin/ruby -rsocket -e 'TCPSocket.new("127.0.0.1", ARGV[0].to_i).close' "$(/bin/cat "$2")" 2>/dev/null
+then echo net:yes; else echo net:no; fi
+TOOL
+    chmod 755 "$SV_ROOT/tools/$tool/1.0/bin/$tool"
+  done
+  /usr/bin/ruby -rsocket -e 's = TCPServer.new("127.0.0.1", 0); File.write(ARGV[0], s.addr[1].to_s); Thread.new { sleep 60; exit }; loop { s.accept.close }' \
+    "$SV_T/port" >/dev/null 2>&1 &
+  S76_PID=$!
+  for ((i = 0; i < 100; i++)); do [[ ! -s $SV_T/port ]] || break; sleep 0.05; done
+  [[ -s $SV_T/port ]] || fail 'the loopback listener did not start'
+  mkdir -p "$SV_STORE/$SV_COMMIT"
+  cp "$SV_T/port" "$SV_STORE/$SV_COMMIT/port.txt" || fail 'cannot place the service file'
+}
+
+s76_manifest() {
+  local kind=$1 program=$2 requires=${3:-null}
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"'"$SV_COMMIT"'","owner_only":[],"tools":{},"services":[{"name":"alpha","run":["tool:'"$program/bin/$program"'","--config","store:port.txt"],"as":"agent","when":"x","when_kind":"'"$kind"'","interval":null,"calendar":null,"requires":'"$requires"',"route":null,"upstream":null,"allowed_args":[],"limit":30}]}'
+}
+
+s76_field() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"][0][ARGV[1]].inspect' "$SV_STORE/services-agent.json" "$1"
+}
+
+s76_run() {
+  SV_RUN_RC=0
+  [[ ! -e $SV_AGENT_HOME/made-by-service ]] || mv "$SV_AGENT_HOME/made-by-service" "$SV_T/earlier-file"
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" alpha >"$SV_T/run.out" 2>"$SV_T/run.err" || SV_RUN_RC=$?
+  assert_eq 0 "$SV_RUN_RC" "the service runs ($(<"$SV_T/run.err"))"
+}
+
+t_76_1() {
+  sv_fixture
+  local value out rc
+  s76_host() {
+    printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys: [%s]\nsource: file:///tmp/example.git\nbranch: next\nunsandboxed_services: %s\n' \
+      "$(id -un)" "$SV_T/id_test.pub" "$1" >"$SV_T/own.yml" || fail 'cannot write host.yml'
+  }
+  s76_host '[omp-automation]'
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$SV_T/own.yml" 2>"$SV_T/v.err") ||
+    fail "a valid list is refused: $(<"$SV_T/v.err")"
+  assert_contains '"unsandboxed_services":["omp-automation"]' "$out" 'the owner setting is kept'
+  for value in 'omp-automation' '[Bad]' '["a/b"]' '[a, a]' '[1]' '{a: true}'; do
+    s76_host "$value"
+    rc=0
+    /usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$SV_T/own.yml" >/dev/null 2>"$SV_T/v.err" || rc=$?
+    assert_eq 78 "$rc" "the value $value is refused"
+    assert_contains 'unsandboxed_services' "$(<"$SV_T/v.err")" "the refusal of $value names the setting"
+  done
+}
+
+t_76_2() {
+  s76_fixture
+  s76_manifest on_call alpha
+  sv_engine_run "$SV_COMMIT" alpha
+  assert_eq nil "$(s76_field unsandboxed)" 'a service without permission is not marked'
+  s76_run
+  assert_eq 'write:no net:no' "$(<"$SV_T/run.out")" 'a service without permission stays in the sandbox'
+
+  SV_UNSANDBOXED=other sv_engine_run "$SV_COMMIT" alpha
+  s76_run
+  assert_eq 'write:no net:no' "$(<"$SV_T/run.out")" 'permission for another service changes nothing'
+
+  SV_UNSANDBOXED=alpha sv_engine_run "$SV_COMMIT" alpha
+  assert_eq true "$(s76_field unsandboxed)" 'the permitted service is marked'
+  assert_contains 'without the sandbox' "$(sv_fact alpha)" 'the status shows that the service has no sandbox'
+  s76_run
+  assert_eq 'write:yes net:yes' "$(<"$SV_T/run.out")" 'the permitted service reaches its home and the network'
+  kill "$S76_PID"
+}
+
+t_76_3() {
+  s76_fixture
+  s76_manifest on_call beta
+  SV_UNSANDBOXED=alpha sv_engine_run "$SV_COMMIT" alpha
+  assert_contains 'only as the program of the tool alpha' "$(sv_fact alpha)" 'another program under the permitted name is an error'
+  assert_eq nil "$(s76_field unsandboxed)" 'another program is not marked'
+  local program=$SV_ROOT/tools/beta/current/bin/beta
+  chmod 644 "$SV_STORE/services-agent.json"
+  sv_runner_run '[{"name":"alpha","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,"unsandboxed":true,"argv":["'"$program"'","--config","'"$SV_T/port"'"],"paths":[],"enabled":true,"held":false}]' alpha
+  assert_eq 0 "$SV_RUN_RC" "the other program runs ($(<"$SV_T/run.err"))"
+  assert_eq 'write:no net:no' "$(<"$SV_T/run.out")" 'the runner keeps another program in the sandbox'
+  kill "$S76_PID"
+}
+
+t_76_4() {
+  s76_fixture
+  kill "$S76_PID"
+  s76_manifest always alpha
+  SV_UNSANDBOXED=alpha sv_engine_run "$SV_COMMIT" alpha
+  assert_eq true "$(s76_field unsandboxed)" 'the permitted always service is marked'
+  local permitted held
+  permitted=$(s76_field job_digest)
+  s76_manifest always alpha '{"name":"gamma","version":"9.9"}'
+  SV_UNSANDBOXED='' sv_engine_run "$SV_COMMIT" alpha
+  assert_contains 'held' "$(sv_fact alpha)" 'the service is held'
+  held=$(s76_field job_digest)
+  assert_eq nil "$(s76_field unsandboxed)" 'a held service loses a permission that the owner took back'
+  [[ $held != "$permitted" ]] || fail 'the running job does not restart after the permission is taken back'
 }

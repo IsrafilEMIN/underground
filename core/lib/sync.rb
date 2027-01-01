@@ -177,6 +177,14 @@ module UG
     false
   end
 
+  # Service names that the owner lets run without the sandbox; see docs/services.md.
+  def self.unsandboxed_services(raw)
+    valid = raw.is_a?(Array) && raw.length <= 20 &&
+            raw.all? { |name| name.is_a?(String) && /\A[a-z0-9][a-z0-9._-]{0,63}\z/.match?(name) }
+    invalid('unsandboxed_services') unless valid && raw.uniq.length == raw.length
+    raw.sort
+  end
+
   def self.security_rules(raw)
     invalid('security_rules') unless raw.is_a?(Array) && raw.length <= 200
     raw.each { |path| invalid('security_rules') unless plain_home_rel?(path) }
@@ -253,6 +261,7 @@ module UG
     c['secret_grants'] = secret_grants(c, home: home) if c.key?('secret_grants')
     c['validators'] = validators(c) if c.key?('validators')
     c['security_rules'] = security_rules(c['security_rules']) if c.key?('security_rules')
+    c['unsandboxed_services'] = unsandboxed_services(c['unsandboxed_services']) if c.key?('unsandboxed_services')
     c
   rescue ArgumentError
     invalid('account.owner')
