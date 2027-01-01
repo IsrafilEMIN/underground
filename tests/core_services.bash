@@ -2785,7 +2785,8 @@ class IO
   end
 end
 begin
-  UG::ChildProcess.run(['/usr/bin/true'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
+  # The child must still be alive when the runner first writes, or the stubbed write never runs.
+  UG::ChildProcess.run(['/bin/sleep', '2'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
                        max_output: 65_536, stdin: 'x' * 1024)
   abort 'a non-EPIPE stdin write error was swallowed'
 rescue Errno::EIO
