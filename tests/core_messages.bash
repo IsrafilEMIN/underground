@@ -107,7 +107,7 @@ t_44_2() {
   assert_contains '"id":"moved"' "$CM_OUT" 'moved items make a moved message'
   assert_contains 'moved 1 existing item(s) aside' "$CM_OUT" 'the moved message gives a count'
   [[ $CM_OUT != *'notes.txt'* ]] || fail 'the status does not name moved paths'
-  [[ $CM_OUT != *'"id":"held"'* ]] || fail 'the held message ends when nothing is held'
+  /usr/bin/ruby -rjson -e 'exit 1 if (JSON.parse(ARGV[0])["messages"] || []).any? { |m| m["id"] == "held" }' "$CM_OUT" || fail 'the held message ends when nothing is held'
   cm_record ok abc1234 ''
   assert_contains '"state":"ok"' "$CM_OUT" 'an empty result clears held and moved'
 }
@@ -420,4 +420,297 @@ t_44_15() {
   local all
   all=$(cat "$CM_PUB" "$CM_DATA/log.jsonl" "$CM_ALERTS" "$CM_DATA/messages.json")
   [[ $all != *INVENTED-UNSAFE-44* && $all != *"$secret"* ]] || fail 'the unsafe secret value and path stay out of the outputs'
+}
+
+t_52_4() {
+  cm_fixture
+  local out rc=0
+  local log=("$CM_CORE/bin/ug-log" --published "$CM_PUB" --json)
+  cm_record err fetch-failed 'the source did not answer' 'check the network' 69
+  assert_eq 0 "$CM_rc" 'publish a failed sync'
+  out=$("${log[@]}" sync --run 1) || fail 'read the public sync summary'
+  /usr/bin/ruby -rjson -e '
+    row = JSON.parse(ARGV.fetch(0))
+    exit 1 unless row.values_at("run", "level", "text") == ["1", "error", "sync failed"]
+  ' "$out" || fail 'public log reports the failure without copying diagnostic text'
+  out=$("${log[@]}" --events --run 2) || fail 'filter by a different run'
+  assert_eq '' "$out" 'events from another run must not match'
+  out=$("${log[@]}" --config "$CM_CONFIG" 2>/dev/null) || rc=$?
+  assert_eq 64 "$rc" 'do not mix public and private log sources'
+  assert_eq '' "$out" 'no private output on a conflicting request'
+
+  printf '%s\n' '{"format":1,"program":"underground","state":"ok","facts":[],"messages":[]}' >"$CM_PUB"
+  rc=0
+  out=$("${log[@]}" --events 2>/dev/null) || rc=$?
+  assert_eq 78 "$rc" 'missing event data is not an empty event list'
+  assert_eq '' "$out" 'do not invent events for an older snapshot'
+  /usr/bin/ruby -rjson -e '
+    status = JSON.parse(ARGV.fetch(0))
+    status["events"].first["format"] = 2
+    puts JSON.generate(status)
+  ' "$CM_OUT" >"$CM_PUB" || fail 'prepare an unknown event format'
+  rc=0
+  out=$("${log[@]}" --events 2>/dev/null) || rc=$?
+  assert_eq 78 "$rc" 'refuse an unknown event format'
+  assert_eq '' "$out" 'do not print records from an unsupported format'
+}
+
+t_44_16() {
+  cm_fixture
+  local occ since
+  cm_record err fetch-failed 'the build broke' 'retry the build' 1
+  assert_eq 0 "$CM_rc" "record error succeeds ($CM_OUT)"
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+d = JSON.parse(ARGV[0])
+m = d["messages"][0]
+exit 1 unless d["messages"].length == 1 && m.keys.sort == ["do", "id", "occurrence_id", "since", "text"]
+exit 1 unless m["id"] == "fetch-failed" && m["text"] == "the build broke" && m["do"] == "retry the build"
+exit 1 unless u === m["occurrence_id"] && m["since"].is_a?(String)
+' "$CM_OUT" || fail 'a new problem gets a UUID occurrence_id in the status without alerts'
+  occ=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["occurrence_id"]' "$CM_OUT")
+  since=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["since"]' "$CM_OUT")
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(File.read(ARGV[0]))
+m = d["active"]["fetch-failed"]
+exit 1 unless m.is_a?(Hash) && m["occurrence_id"] == ARGV[1] && m["id"] == "fetch-failed" && m["text"] == "the build broke" && m["do"] == "retry the build" && m["alerted"] == false
+' "$CM_DATA/messages.json" "$occ" || fail 'the active state keeps the occurrence_id and existing fields'
+  cm_record err fetch-failed 'the build broke again' 'retry the build' 1
+  /usr/bin/ruby -rjson -e '
+m = JSON.parse(ARGV[0])["messages"][0]
+exit 1 unless m["occurrence_id"] == ARGV[1] && m["since"] == ARGV[2] && m["text"] == "the build broke again"
+' "$CM_OUT" "$occ" "$since" || fail 'an active problem keeps its occurrence_id and since across records'
+  rm -f -- "$CM_DATA/messages.json"
+  cm_record err fetch-failed 'the build broke again' 'retry the build' 1
+  /usr/bin/ruby -rjson -e 'exit 1 unless JSON.parse(ARGV[0])["messages"][0]["occurrence_id"] == ARGV[1]' "$CM_OUT" "$occ" || fail 'the occurrence_id survives seeding from the published status'
+  printf '{not json\n' >"$CM_DATA/messages.json"
+  cm_record err fetch-failed 'the build broke again' 'retry the build' 1
+  /usr/bin/ruby -rjson -e 'exit 1 unless JSON.parse(ARGV[0])["messages"][0]["occurrence_id"] == ARGV[1]' "$CM_OUT" "$occ" || fail 'the occurrence_id survives a corrupt state file'
+  /usr/bin/ruby - "$occ" <<'RUBY' || fail 'a problem that clears and starts again in the same second gets a new occurrence_id'
+require 'json'
+require File.join(ENV.fetch('CM_CORE'), 'lib', 'messages')
+class << Time
+  def now
+    Time.utc(2026, 1, 1, 0, 0, 0)
+  end
+end
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+runner = UG::Messages.new(UG.config(ENV.fetch('CM_CONFIG')), ENV.fetch('CM_DATA'), ENV.fetch('CM_PUB'))
+cleared_before = runner.record(commit: 'abc1234')
+failed = runner.record(error: UG::Error.new(1, 'fetch-failed', 'the build broke', 'retry the build'))
+cleared = runner.record(commit: 'abc1234')
+failed_again = runner.record(error: UG::Error.new(1, 'fetch-failed', 'the build broke', 'retry the build'))
+a = failed['messages'][0]
+b = failed_again['messages'][0]
+exit 1 unless cleared_before['state'] == 'ok' && cleared_before['messages'] == []
+exit 1 unless a && u === a['occurrence_id'] && a['occurrence_id'] != ARGV[0]
+exit 1 unless cleared['state'] == 'ok' && cleared['messages'] == []
+exit 1 unless failed_again['state'] == 'attention' && failed_again['messages'].length == 1
+exit 1 unless a['since'] == b['since']
+exit 1 unless u === b['occurrence_id'] && b['occurrence_id'] != ARGV[0] && b['occurrence_id'] != a['occurrence_id']
+RUBY
+}
+
+t_44_17() {
+  cm_fixture
+  printf 'alert:\n  - %s\n  - %s\n  - %s\n' "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL" >>"$CM_CONFIG"
+  local occ since
+  cm_record err fetch-failed 'the server did not answer' 'check network' 1
+  assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the begin alert fires once'
+  cm_record err fetch-failed 'still down' 'check network' 1
+  assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the begin alert does not repeat while active'
+  /usr/bin/ruby -rjson -e '
+m = JSON.parse(ARGV[0])["messages"][0]
+exit 1 unless m.keys.sort == ["do", "id", "occurrence_id", "since", "text"]
+' "$CM_OUT" || fail 'the status message carries occurrence_id and no event_id'
+  occ=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["occurrence_id"]' "$CM_OUT")
+  since=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["since"]' "$CM_OUT")
+  cm_record ok abc1234 ''
+  assert_eq 2 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the end alert fires once'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+ls = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+a, b = ls
+exit 1 unless ls.length == 2
+exit 1 unless a["format"] == 1 && a["program"] == "underground" && a["event"] == "begin" && a["id"] == "fetch-failed"
+exit 1 unless b["format"] == 1 && b["program"] == "underground" && b["event"] == "end" && b["id"] == "fetch-failed"
+exit 1 unless a["text"] == "the server did not answer" && b["text"] == "still down" && a["do"] == "check network" && b["do"] == "check network"
+exit 1 unless a["since"] == ARGV[2] && b["since"] == ARGV[2]
+exit 1 unless u === a["occurrence_id"] && a["occurrence_id"] == b["occurrence_id"] && a["occurrence_id"] == ARGV[1]
+exit 1 unless u === a["event_id"] && u === b["event_id"] && a["event_id"] != b["event_id"]
+' "$CM_ALERTS" "$occ" "$since" || fail 'the status and begin and end alerts carry the right occurrence and event IDs'
+}
+
+t_44_18() {
+  cm_fixture
+  local capture=$CM_T/captured.jsonl alert=$CM_T/bin/alert-capture occ
+  printf '#!/bin/sh\npayload=$(cat) || exit 1\nprintf "%%s\\n" "$payload" >> "$3"\n[ ! -e "$2" ] || exit 1\nprintf "%%s\\n" "$payload" >> "$1"\n' >"$alert" || fail 'cannot write the capture alert command'
+  chmod +x "$alert"
+  printf 'alert:\n  - %s\n  - %s\n  - %s\n  - %s\n' "$alert" "$CM_ALERTS" "$CM_FAIL" "$capture" >>"$CM_CONFIG"
+  : >"$CM_FAIL"
+  cm_record err fetch-failed 'the server did not answer' '' 1
+  assert_eq 0 "$CM_rc" 'record returns after a failed alert'
+  assert_eq 1 "$(wc -l <"$capture" | tr -d ' ')" 'the first failed alert captures the begin payload'
+  [[ ! -e $CM_ALERTS ]] || fail 'a failed alert writes nothing to the alert file'
+  occ=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["occurrence_id"]' "$CM_OUT")
+  cm_record err fetch-failed 'the server did not answer' '' 1
+  assert_eq 2 "$(wc -l <"$capture" | tr -d ' ')" 'the second failed alert retries the same begin event'
+  [[ ! -e $CM_ALERTS ]] || fail 'the begin event stays queued while the alert fails'
+  rm -f -- "$CM_FAIL"
+  cm_record ok abc1234 ''
+  assert_eq 4 "$(wc -l <"$capture" | tr -d ' ')" 'the queued begin and the end are delivered on success'
+  assert_eq 2 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the successful run writes the begin and end alerts once'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+raw = File.read(ARGV[0]).lines.map { |l| l.chomp }
+exit 1 unless raw.length == 4 && raw[0] == raw[1] && raw[1] == raw[2]
+a = JSON.parse(raw[0])
+b = JSON.parse(raw[3])
+exit 1 unless a["format"] == 1 && a["program"] == "underground" && a["event"] == "begin" && a["id"] == "fetch-failed"
+exit 1 unless a["text"] == "the server did not answer" && a["do"].is_a?(String) && a["since"].is_a?(String)
+exit 1 unless u === a["occurrence_id"] && a["occurrence_id"] == ARGV[1]
+exit 1 unless u === a["event_id"]
+exit 1 unless b["event"] == "end" && b["id"] == "fetch-failed" && b["text"] == a["text"] && b["do"] == a["do"] && b["since"] == a["since"]
+exit 1 unless b["occurrence_id"] == a["occurrence_id"] && u === b["event_id"] && a["event_id"] != b["event_id"]
+saved = File.read(ARGV[2]).lines.map { |l| l.chomp }
+exit 1 unless saved.length == 2 && saved[0] == raw[2] && saved[1] == raw[3]
+state = JSON.parse(File.read(ARGV[3]))
+exit 1 unless state["pending"] == [] && state["active"] == {}
+' "$capture" "$occ" "$CM_ALERTS" "$CM_DATA/messages.json" || fail 'the retried alert JSON is identical across restarts and the end shares the occurrence'
+}
+
+t_70_4() {
+  cm_fixture
+  cm_record ok abc1234 ''
+  assert_eq 0 "$CM_rc" 'initial delivery'
+  local i
+  for i in 1 2; do
+    cm_record err source-unreachable 'cannot fetch the source' 'check network' 69
+    assert_eq 0 "$CM_rc" 'offline status written'
+    /usr/bin/ruby -rjson -e '
+      facts = JSON.parse(ARGV[0])["facts"].map { |f| f.values_at("name", "text") }.to_h
+      abort unless facts["failed source attempts"] == ARGV[1] && facts["source next action"] == "check network" &&
+                   facts["delivered commit"] == "abc1234" && !facts.key?("source recovery time")
+    ' "$CM_OUT" "$i" || fail 'offline status lost attempt count, old delivery or repair advice'
+    if [[ $i == 1 ]]; then
+      /usr/bin/ruby -rjson -e '
+        path = ARGV.fetch(0)
+        doc = JSON.parse(File.read(path))
+        doc.fetch("source_outage")["since"] = "2026-01-01T00:00:00Z"
+        File.write(path, JSON.generate(doc))
+      ' "$CM_DATA/messages.json" || fail 'cannot seed a known outage start'
+    fi
+  done
+  cm_record err settings 'invalid settings' 'fix the settings' 78
+  assert_eq 0 "$CM_rc" 'different failure is not a successful delivery'
+  cm_record ok def5678 ''
+  /usr/bin/ruby -rjson -e '
+    facts = JSON.parse(ARGV[0])["facts"].map { |f| f.values_at("name", "text") }.to_h
+    require "time"
+    finish = Time.iso8601(JSON.parse(ARGV[0]).fetch("last_run"))
+    elapsed = finish.to_i - Time.utc(2026, 1, 1).to_i
+    abort unless facts["failed source attempts"] == "2" && facts["source recovery time"] == "#{elapsed} seconds" &&
+                 facts["delivered commit"] == "def5678" && !facts.key?("source next action")
+  ' "$CM_OUT" || fail 'new delivery did not report recovery from the first failed attempt'
+  cm_record ok def5678 ''
+  [[ $CM_OUT != *'source recovery time'* ]] || fail 'a later sync claimed the same recovery'
+}
+
+t_70_1() {
+  cm_fixture
+  local receiver=$CM_T/bin/receiver
+  cat >"$receiver" <<'RUBY'
+require 'json'
+dir, state_path = ARGV
+payload = STDIN.read
+id = JSON.parse(payload).fetch('event_id')
+queued = JSON.parse(File.read(state_path)).fetch('pending').first
+abort unless queued && queued.fetch('event_id') == id
+File.open(File.join(dir, 'attempts'), 'a') { |f| f.write(payload) }
+begin
+  File.open(File.join(dir, id), File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(payload) }
+rescue Errno::EEXIST
+  exit(File.read(File.join(dir, id)) == payload ? 0 : 1)
+end
+# The effect was committed but the first acknowledgement was lost.
+exit 1
+RUBY
+  mkdir "$CM_T/receiver" || fail 'cannot create receiver ledger'
+  printf 'alert:\n  - /usr/bin/ruby\n  - %s\n  - %s\n  - %s\n' \
+    "$receiver" "$CM_T/receiver" "$CM_DATA/messages.json" >>"$CM_CONFIG"
+  local attempt
+  for attempt in 1 2 3; do
+    cm_record err fetch-failed 'the server did not answer' '' 69
+    assert_eq 0 "$CM_rc" 'record completes with a pending or acknowledged alert'
+    /usr/bin/ruby -rjson -e '
+      dir, path, n = ARGV
+      attempts = File.readlines(File.join(dir, "attempts"))
+      abort unless attempts.size == [n.to_i, 2].min && attempts.uniq.size == 1
+      event = JSON.parse(attempts.first)
+      abort unless event["id"] == "fetch-failed" && event["event"] == "begin"
+      id = event.fetch("event_id")
+      abort unless Dir.children(dir).sort == ["attempts", id].sort && File.read(File.join(dir, id)) == attempts.first
+      abort unless JSON.parse(File.read(path)).fetch("pending").map { |row| row.fetch("event_id") } == (n == "1" ? [id] : [])
+    ' "$CM_T/receiver" "$CM_DATA/messages.json" "$attempt" || fail "lost acknowledgement: wrong effect or pending queue on run $attempt"
+  done
+}
+
+t_44_19() {
+  cm_fixture
+  printf 'alert:\n  - %s\n  - %s\n  - %s\n' "$CM_ALERT" "$CM_ALERTS" "$CM_FAIL" >>"$CM_CONFIG"
+  printf '%s\n' '{"format":1,"run":5,"active":{"fetch-failed":{"id":"fetch-failed","text":"old text","do":"old do","since":"2026-01-01T00:00:00Z","alerted":true}},"pending":[{"event":"begin","id":"legacy","text":"old queued","do":"old action","since":"2026-01-01T00:00:00Z"}]}' >"$CM_DATA/messages.json"
+  : >"$CM_FAIL"
+  cm_record err fetch-failed 'new text' 'new do' 1
+  assert_contains '"state":"attention"' "$CM_OUT" 'the legacy active problem stays in the status'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+m = JSON.parse(ARGV[0])["messages"][0]
+exit 1 unless m["id"] == "fetch-failed" && m["text"] == "new text" && m["do"] == "new do" && m["since"] == "2026-01-01T00:00:00Z"
+exit 1 unless u === m["occurrence_id"] && !m.key?("event_id")
+' "$CM_OUT" || fail 'a legacy active problem acquires a UUID occurrence_id without a new begin'
+  local occ
+  occ=$(/usr/bin/ruby -rjson -e 'print JSON.parse(ARGV[0])["messages"][0]["occurrence_id"]' "$CM_OUT")
+  /usr/bin/ruby -rjson -e '
+s = JSON.parse(File.read(ARGV[0]))
+m = s["active"]["fetch-failed"]
+p = s["pending"]
+exit 1 unless m.is_a?(Hash) && m["occurrence_id"] == ARGV[1]
+exit 1 unless p.is_a?(Array) && p.length == 1
+exit 1 unless p[0].keys.sort == ["do", "event", "id", "since", "text"]
+exit 1 unless p[0]["event"] == "begin" && p[0]["id"] == "legacy" && p[0]["text"] == "old queued"
+' "$CM_DATA/messages.json" "$occ" || fail 'the legacy active occurrence is saved and the old queued alert keeps no IDs'
+  [[ ! -e $CM_ALERTS ]] || fail 'a failed old queued alert writes nothing'
+  rm -f -- "$CM_FAIL"
+  cm_record err fetch-failed 'new text' 'new do' 1
+  assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the old queued alert is delivered once'
+  /usr/bin/ruby -rjson -e 'exit 1 unless JSON.parse(ARGV[0])["messages"][0]["occurrence_id"] == ARGV[1]' "$CM_OUT" "$occ" || fail 'the legacy active occurrence_id stays while the problem continues'
+  /usr/bin/ruby -rjson -e '
+p = ARGV[0]
+d = JSON.parse(File.read(p))
+d["stale_after"] = "2020-01-01T00:00:00Z"
+File.write(p, JSON.generate(d))
+' "$CM_PUB"
+  local out rc=0
+  out=$("$CM_CORE/bin/ug-status" --json --published "$CM_PUB") || rc=$?
+  assert_eq 1 "$rc" 'the stale status exits 1'
+  /usr/bin/ruby -rjson -e '
+d = JSON.parse(ARGV[0])
+m = d["messages"].find { |x| x["id"] == "fetch-failed" }
+s = d["messages"].find { |x| x["id"] == "stale" }
+exit 1 unless m && m["occurrence_id"] == ARGV[1] && !m.key?("event_id")
+exit 1 unless s && !s.key?("occurrence_id") && !s.key?("event_id") && s.keys.sort == ["do", "id", "since", "text"]
+' "$out" "$occ" || fail 'the reader keeps the active occurrence_id and adds stale without IDs'
+  assert_eq 1 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'reading a stale status sends no alert'
+  cm_record ok abc1234 ''
+  assert_eq 2 "$(wc -l <"$CM_ALERTS" | tr -d ' ')" 'the legacy active problem ends with one alert'
+  /usr/bin/ruby -rjson -e '
+u = /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/
+ls = File.read(ARGV[0]).lines.map { |l| JSON.parse(l) }
+a, b = ls
+exit 1 unless ls.length == 2
+exit 1 unless a["event"] == "begin" && a["id"] == "legacy" && a["text"] == "old queued" && a["do"] == "old action" && a["since"] == "2026-01-01T00:00:00Z"
+exit 1 unless !a.key?("occurrence_id") && !a.key?("event_id")
+exit 1 unless b["event"] == "end" && b["id"] == "fetch-failed" && b["text"] == "new text" && b["do"] == "new do" && b["since"] == "2026-01-01T00:00:00Z"
+exit 1 unless b["occurrence_id"] == ARGV[1] && u === b["occurrence_id"] && u === b["event_id"]
+' "$CM_ALERTS" "$occ" || fail 'the old queued alert stays without IDs and the end alert uses the acquired occurrence'
 }

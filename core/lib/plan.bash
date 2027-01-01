@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
+ug_kinds+=(pfloader pfdaemon)
 ug_plan_items=(); ug_plan_refusals=(); ug_record_all=(); ug_made=(); ug_record_error=''
 ug_record_prior_set=0; ug_record_prior_had=0; ug_record_prior_lines=()
 ug_refuse() {
@@ -16,8 +17,10 @@ ug_item_value() {
     keys) printf '%s/authorized_keys/%s\n' "$cfg_folder" "$cfg_name" ;;
     sshfile) printf '%s\n' "$ug_ssh_file_logical" ;;
     groupmember) printf '%s\n' "$cfg_name" ;;
-    pfconf) printf '%s/pf.conf\n' "$cfg_folder" ;;
-    anchor) printf '%s\n' "$ug_anchor" ;;
+    pfconf) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then printf '%s/%s\n' "$cfg_folder" "$ug_prod_conf_name"; else printf '%s/pf.conf\n' "$cfg_folder"; fi ;;
+    anchor) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then printf '%s\n' "$ug_prod_anchor"; else printf '%s\n' "$ug_anchor"; fi ;;
+    pfloader) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then ug_fw_prod_loader_logical; else ug_fw_loader_logical; fi ;;
+    pfdaemon) if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then ug_fw_prod_daemon_logical; else ug_fw_daemon_logical; fi ;;
     stagegroup)
       v=$(ug_record_value stagegroup 2>/dev/null) && { printf '%s\n' "$v"; return 0; }
       if ug_group_exists "$ug_stage_name"; then printf '%s %s\n' "$ug_stage_name" "$(ug_group_primary_gid "$ug_stage_name")"; return 0; fi
@@ -41,8 +44,10 @@ ug_item_plan() {
     keys) printf 'write %s from the owner public keys\n' "$v" ;;
     sshfile) printf 'write %s (Match User %s, closed by Match all)\n' "$v" "$cfg_name" ;;
     groupmember) printf 'add %s to %s\n' "$v" "$ug_ssh_group" ;;
-    pfconf) printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port" ;;
-    anchor) printf 'load pf anchor %s once; no service, gone after a restart\n' "$v" ;;
+    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then printf 'write %s (SSH TCP 22, Tern UDP 8377, HTTPS TCP 443 from and to the tailnet, block the rest)\n' "$v"; else printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port"; fi ;;
+    anchor) if [[ $v == "$ug_prod_anchor" ]]; then printf 'load pf anchor %s and keep it restored by the production loader\n' "$v"; else printf 'load pf anchor %s and keep it restored by the protected loader\n' "$v"; fi ;;
+    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then printf 'install production firewall loader %s (root, mode 555, restores and verifies %s at boot and every 30 s)\n' "$v" "$ug_prod_anchor"; else printf 'install firewall loader %s (root, mode 555, restores and verifies %s at boot and every 30 s)\n' "$v" "$ug_anchor"; fi ;;
+    pfdaemon) printf 'install LaunchDaemon %s (root, RunAtLoad, StartInterval 30, bootstrapped and kickstarted in the system domain)\n' "$v" ;;
     stagegroup) set -- $v; printf 'create staging group %s (gid %s, no members)\n' "$1" "$2" ;;
     stageuser) set -- $v; printf 'create staging user %s (uid %s, group %s, shell /usr/bin/false, home /var/empty, hidden, locked, no admin)\n' "$1" "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_plan "$k" ;;
@@ -58,8 +63,10 @@ ug_item_make() {
     keys) ug_keys_make ;;
     sshfile) ug_ssh_make "$ug_root_work" ;;
     groupmember) ug_ssh_group_add "$v" && ug_flush_users ;;
-    pfconf) ug_firewall_write_conf ;;
-    anchor) ug_firewall_make ;;
+    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_write; else ug_firewall_write_conf; fi ;;
+    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_make; else ug_firewall_make; fi ;;
+    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_write; else ug_firewall_loader_write; fi ;;
+    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_write; else ug_firewall_daemon_write; fi ;;
     stagegroup) set -- $v; ug_stage_group_make "$2" ;;
     stageuser) set -- $v; ug_stage_user_make "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_make "$k" "$v" ;;
@@ -75,15 +82,17 @@ ug_item_undo() {
     keys) ug_keys_undo ;;
     sshfile) ug_ssh_undo ;;
     groupmember) ug_ssh_group_remove "$v" ;;
-    pfconf) ug_firewall_conf_undo ;;
-    anchor) ug_firewall_clear ;;
+    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_undo; else ug_firewall_conf_undo; fi ;;
+    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_clear; else ug_firewall_clear; fi ;;
+    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_undo; else ug_firewall_loader_undo; fi ;;
+    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_undo; else ug_firewall_daemon_undo; fi ;;
     stagegroup) set -- $v; ug_stage_group_undo "$2" ;;
     stageuser) set -- $v; ug_stage_user_undo "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_undo "$k" "$v" ;;
     toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_undo "$k" "$v" ;;
   esac
 }
-ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_pf_conf_path) || -L $(ug_pf_conf_path) ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_exists "$k" "$v" ;; stagegroup) ug_group_exists "$ug_stage_name" ;; stageuser) ug_user_exists "$ug_stage_name" ;; esac; }
+ug_item_exists() { local k=$1 v=$2; case $k in folder) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; user) ug_user_exists "${v%% *}" ;; home) [[ -d $(ug_path "$v") && ! -L $(ug_path "$v") ]] ;; keys) [[ -e $(ug_keys_file_path) || -L $(ug_keys_file_path) ]] ;; sshfile) [[ -e $(ug_ssh_file_path) || -L $(ug_ssh_file_path) ]] ;; groupmember) ug_ssh_group_member "$v" ;; pfconf) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; anchor) [[ -n $(ug_pf_anchor_rules "$v" 2>/dev/null) ]] ;; pfloader) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; pfdaemon) [[ -e $(ug_path "$v") || -L $(ug_path "$v") ]] ;; syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_exists "$k" "$v" ;; toolswish|toolstools|toolslog|toolsdaemon) ug_sync_item_exists "$k" "$v" ;; stagegroup) ug_group_exists "$ug_stage_name" ;; stageuser) ug_user_exists "$ug_stage_name" ;; esac; }
 ug_item_check() {
   local k=$1 v=$2
   case $k in
@@ -93,8 +102,10 @@ ug_item_check() {
     keys) ug_keys_check ;;
     sshfile) ug_ssh_check ;;
     groupmember) ug_ssh_group_member "$v" ;;
-    pfconf) ug_firewall_check_conf ;;
-    anchor) ug_firewall_verify ;;
+    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then ug_firewall_prod_conf_check; else ug_firewall_check_conf; fi ;;
+    anchor) if [[ $v == "$ug_prod_anchor" ]]; then ug_firewall_prod_verify_rules; else ug_firewall_verify; fi ;;
+    pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then ug_firewall_prod_loader_check; else ug_firewall_loader_check; fi ;;
+    pfdaemon) if [[ $v == "$(ug_fw_prod_daemon_logical)" ]]; then ug_firewall_prod_daemon_check; else ug_firewall_daemon_check; fi ;;
     stagegroup) set -- $v; ug_stage_group_check "$2" ;;
     stageuser) set -- $v; ug_stage_user_check "$2" "$3" ;;
     syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) ug_sync_item_check "$k" "$v" ;;
@@ -112,15 +123,17 @@ ug_record_valid() {
     keys) [[ $value == "$cfg_folder/authorized_keys/$cfg_name" ]] ;;
     sshfile) [[ $value == /etc/ssh/sshd_config.d/021-opt-underground.conf ]] ;;
     groupmember) [[ $value == "$cfg_name" ]] ;;
-    pfconf) [[ $value == "$cfg_folder/pf.conf" ]] ;;
-    anchor) [[ $value == com.apple/opt-underground ]] ;;
+    pfconf) [[ $value == "$cfg_folder/pf.conf" || $value == "$cfg_folder/$ug_prod_conf_name" ]] ;;
+    anchor) [[ $value == com.apple/opt-underground || $value == "$ug_prod_anchor" ]] ;;
+    pfloader) [[ $value == "$cfg_folder/pf-load" || $value == "$cfg_folder/$ug_prod_loader_name" ]] ;;
+    pfdaemon) [[ $value == /Library/LaunchDaemons/underground.firewall.plist || $value == /Library/LaunchDaemons/underground.firewall-production.plist ]] ;;
     syncowner) [[ $value == "$cfg_folder/owner" ]] ;;
     syncconfig) [[ $value == "$cfg_folder/config" ]] ;;
     syncstatus) [[ $value == /Users/Shared/underground-status ]] ;;
     synchost) [[ $value == "$cfg_folder/owner/host.yml" ]] ;;
     syncbin) [[ $value == "$cfg_folder/bin" ]] ;;
     synclib) [[ $value == "$cfg_folder/lib" ]] ;;
-    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" ]] ;;
+    syncagent) [[ $value == "$cfg_owner_home/Library/LaunchAgents/underground.sources.plist" || $value == /Library/LaunchDaemons/underground.sources.plist ]] ;;
     stagegroup) [[ $value =~ ^_ugstage\ [0-9]+$ ]] ;;
     stageuser) [[ $value =~ ^_ugstage\ [0-9]+\ [0-9]+$ ]] ;;
     toolswish) [[ $value == "$cfg_folder/wish" ]] ;;
@@ -136,6 +149,7 @@ ug_record_load() {
   path=$(ug_record_path)
   [[ -e $path || -L $path ]] || return 1
   [[ -f $path && ! -L $path ]] || { ug_record_error="record $path is not a plain file"; return 2; }
+  [[ -r $path ]] || { ug_record_error="record $path cannot be read"; return 2; }
   while IFS= read -r line || [[ -n $line ]]; do
     if [[ -z $line ]]; then ug_record_error="record $path holds an empty line"; return 2; fi
     if ! ug_record_valid "$line"; then ug_record_error="record $path holds a line ug-setup does not own: $line"; return 2; fi
@@ -194,7 +208,7 @@ ug_record_has_sync() {
   return 1
 }
 ug_takeback() {
-  local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0
+  local i line kind value failures=0 shown='' kept p sync_blocked=0 stage_blocked=0 firewall_blocked=0
   local -a kept_lines=()
   i=$((${#ug_made[@]} - 1))
   while (( i >= 0 )); do
@@ -216,6 +230,11 @@ ug_takeback() {
         p=$(ug_path "$value")
         if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
     esac
+    if (( firewall_blocked )); then
+      case $kind in
+        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
+      esac
+    fi
     case $kind in
       toolswish|toolstools|toolslog)
         p=$(ug_path "$value")
@@ -228,6 +247,7 @@ ug_takeback() {
       case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
       case $kind in toolswish|toolstools|toolslog|toolsdaemon) sync_blocked=1 ;; esac
       case $kind in stageuser) stage_blocked=1 ;; esac
+      case $kind in pfconf|anchor|pfloader|pfdaemon) firewall_blocked=1 ;; esac
       continue
     fi
     shown+="$kind; "
@@ -235,7 +255,10 @@ ug_takeback() {
   ug_made=()
   if (( ${ug_record_prior_set:-0} )); then
     ug_record_all=(${ug_record_prior_lines[@]+"${ug_record_prior_lines[@]}"})
-    for kept in ${kept_lines[@]+"${kept_lines[@]}"}; do ug_record_has "$kept" || ug_record_all+=("$kept"); done
+    for ((i=${#kept_lines[@]}-1; i>=0; i--)); do
+      kept=${kept_lines[i]}
+      ug_record_has "$kept" || ug_record_all+=("$kept")
+    done
     if [[ -d $(ug_folder_path) ]] && { (( ${ug_record_prior_had:-0} )) || ((${#kept_lines[@]})); }; then ug_record_write || failures=1; fi
     ug_record_prior_set=0
   fi
@@ -243,7 +266,7 @@ ug_takeback() {
   return "$failures"
 }
 ug_remove_prepare() {
-  local kind value folder keys_dir keys_file pfconf record home extra
+  local kind value folder keys_dir keys_file pfconf record home extra logical p a
   ug_record_error=''
   if [[ ! -e $(ug_record_path) && ! -L $(ug_record_path) ]]; then ug_record_error="no record at $(ug_record_path)"; return 2; fi
   ug_record_load || return 1
@@ -254,7 +277,7 @@ ug_remove_prepare() {
   folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); home=$(ug_home_path)
   if [[ ! -d $folder || -L $folder ]]; then ug_record_error="folder $folder is not a plain folder"; return 1; fi
   for extra in $(ls -A "$folder"); do
-    case $extra in record|pf.conf|authorized_keys) ;; *) ug_record_error="folder $folder holds $extra, which ug-setup did not make"; return 1 ;; esac
+    case $extra in record|pf.conf|pf-load|pf-production.conf|pf-load-production|authorized_keys) ;; *) ug_record_error="folder $folder holds $extra, which ug-setup did not make"; return 1 ;; esac
   done
   if [[ -e $keys_dir || -L $keys_dir ]]; then
     for extra in $(ls -A "$keys_dir"); do [[ $extra == "$cfg_name" ]] || { ug_record_error="$keys_dir holds $extra, which ug-setup did not make"; return 1; }; done
@@ -279,12 +302,38 @@ ug_remove_prepare() {
               [[ -n $value ]] || { ug_record_error="ssh file $(ug_ssh_file_logical) exists and the record does not name it"; return 1; }
               ug_item_check sshfile "$value" || { ug_record_error="ssh file $(ug_ssh_file_logical) does not hold what ug-setup wrote"; return 1; }
             fi ;;
-      pfconf) if [[ -e $pfconf || -L $pfconf ]]; then
-              [[ -n $value ]] || { ug_record_error="file $pfconf exists and the record does not name it"; return 1; }
-              ug_item_check pfconf "$value" || { ug_record_error="file $pfconf does not hold what ug-setup wrote"; return 1; }
-            fi ;;
+      pfconf) for logical in "$cfg_folder/pf.conf" "$(ug_fw_prod_conf_logical)"; do
+                p=$(ug_path "$logical")
+                [[ -e $p || -L $p ]] || continue
+                ug_record_has "pfconf $logical" || { ug_record_error="file $p exists and the record does not name it"; return 1; }
+                ug_item_check pfconf "$logical" || { ug_record_error="file $p does not hold what ug-setup wrote"; return 1; }
+              done ;;
       groupmember) if ug_ssh_group_member "$cfg_name"; then [[ -n $value ]] || { ug_record_error="user $cfg_name is in $ug_ssh_group and the record does not name it"; return 1; }; fi ;;
-      anchor) if [[ -n $(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) ]]; then [[ -n $value ]] || { ug_record_error="anchor $ug_anchor holds rules and the record does not name it"; return 1; }; fi ;;
+      anchor) for a in "$ug_anchor" "$ug_prod_anchor"; do
+                if [[ -n $(ug_pf_anchor_rules "$a" 2>/dev/null) ]]; then
+                  ug_record_has "anchor $a" || { ug_record_error="anchor $a holds rules and the record does not name it"; return 1; }
+                fi
+              done ;;
+      pfloader) for logical in "$(ug_fw_loader_logical)" "$(ug_fw_prod_loader_logical)"; do
+                  p=$(ug_path "$logical")
+                  [[ -e $p || -L $p ]] || continue
+                  ug_record_has "pfloader $logical" || { ug_record_error="file $p exists and the record does not name it"; return 1; }
+                  ug_item_check pfloader "$logical" || { ug_record_error="file $p does not hold what ug-setup wrote"; return 1; }
+                done ;;
+      pfdaemon) for logical in "$(ug_fw_daemon_logical)" "$(ug_fw_prod_daemon_logical)"; do
+                  p=$(ug_path "$logical")
+                  [[ -e $p || -L $p ]] || continue
+                  ug_record_has "pfdaemon $logical" || { ug_record_error="file $logical exists and the record does not name it"; return 1; }
+                  ug_item_check pfdaemon "$logical" || { ug_record_error="file $logical does not hold what ug-setup wrote"; return 1; }
+                done
+                if ug_firewall_daemon_loaded; then
+                  [[ -n $value && $value == "$(ug_fw_daemon_logical)" ]] || { ug_record_error="LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"; return 1; }
+                  ug_firewall_loaded_check || { ug_record_error="LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"; return 1; }
+                fi
+                if ug_firewall_prod_daemon_loaded; then
+                  [[ -n $value && $value == "$(ug_fw_prod_daemon_logical)" ]] || { ug_record_error="LaunchDaemon $ug_fw_prod_daemon_label is loaded and the record does not name it"; return 1; }
+                  ug_firewall_prod_loaded_check || { ug_record_error="LaunchDaemon $ug_fw_prod_daemon_label is loaded but does not match the protected firewall loader and plist"; return 1; }
+                fi ;;
     esac
   done
   return 0
@@ -334,6 +383,7 @@ ug_plan_print() {
 ug_plan_code() {
   local e
   for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 77 ]] && { printf '77\n'; return; }; done
+  for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 78 ]] && { printf '78\n'; return; }; done
   for e in ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"}; do [[ ${e%%|*} == 2 ]] && { printf '2\n'; return; }; done
   printf '0\n'
 }

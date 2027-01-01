@@ -64,6 +64,7 @@ ca_fixture() {
   ca_write_dscl
   ca_write_pf
   printf '123\t0\tcom.underground.agent-pf\n' >"$CA_ST/launchctl"
+  : >"$CA_ST/launchctl.log"
   : >"$CA_ST/dscl.log"
   : >"$CA_ST/pfctl.log"
   : >"$CA_ST/sudo.log"
@@ -168,7 +169,10 @@ when '-read'
   end
 when '-list'
   if a[2]=='/Users' && a[3]=='UniqueID'
-    db['users'].each{|n,u| puts "#{n} #{u['UniqueID']}"}
+    hide = File.exist?("#{st}/dscl_list_hide") ? File.read("#{st}/dscl_list_hide").split : []
+    db['users'].each{|n,u| next if hide.include?(n); puts "#{n} #{u['UniqueID']}"}
+  elsif a[2]=='/Users' && a[3].nil?
+    db['users'].each_key{|n| puts n}
   elsif a[2]=='/Users' && a[3]=='NFSHomeDirectory'
     db['users'].each{|n,u| puts "#{n} #{u['NFSHomeDirectory']}"}
   elsif a[2]=='/Groups' && a[3].nil?
@@ -315,7 +319,11 @@ db=JSON.parse(File.read("#{st}/pf.json"))
 File.open("#{st}/pfctl.log","a"){|f| f.puts ARGV.join(" ")}
 a=ARGV
 if a[0]=='-s' && a[1]=='info'
-  puts(File.exist?("#{st}/pf_off") ? 'Status: Disabled' : 'Status: Enabled'); exit 0
+  exit 1 if File.exist?("#{st}/pf_status_fail")
+  if File.exist?("#{st}/pf_status_unknown") then puts 'Status: Unknown'
+  elsif File.exist?("#{st}/pf_off") then puts 'Status: Disabled'
+  else puts 'Status: Enabled' end
+  exit 0
 elsif a==['-s','Anchors']
   puts '  com.apple'; exit 0
 elsif a==['-v','-s','Anchors']
@@ -329,6 +337,7 @@ elsif a[0]=='-q' && a[1]=='-a' && a[3]=='-f'
   if lines.empty? then db['anchors'].delete(a[2]) else db['anchors'][a[2]]=lines end
   File.write("#{st}/pf.json", JSON.generate(db)); exit 0
 elsif a[0]=='-a' && a[2]=='-sr'
+  exit 1 if a[1]=='com.apple/opt-underground' && File.exist?("#{st}/pf_rules_read_fail")
   exit 1 unless db['anchors'].key?(a[1])
   db['anchors'][a[1]].each{|l| puts l}; exit 0
 end
@@ -390,8 +399,22 @@ exit 1
 RUBY
   cat >"$CA_B/chown" <<'RUBY'
 #!/usr/bin/ruby --disable-gems
+require 'json'
 st=ENV['CA_STATE']
 File.open("#{st}/chown.log","a"){|f| f.puts ARGV.join(" ")}
+if File.exist?("#{st}/pf_late_off")
+  m=File.read("#{st}/pf_late_off").strip
+  File.write("#{st}/pf_off", '') if !m.empty? && ARGV.join(' ').include?(m)
+end
+if File.exist?("#{st}/pf_late_drop")
+  m=File.read("#{st}/pf_late_drop").strip
+  if !m.empty? && ARGV.join(' ').include?(m)
+    pf=JSON.parse(File.read("#{st}/pf.json"))
+    rules=(pf['anchors']||{})['com.apple/opt-underground']
+    rules.pop if rules.is_a?(Array)
+    File.write("#{st}/pf.json", JSON.generate(pf))
+  end
+end
 if File.exist?("#{st}/chown_fail_match")
   m=File.read("#{st}/chown_fail_match").strip
   exit 1 if !m.empty? && ARGV.join(' ').include?(m)
@@ -412,13 +435,141 @@ puts u['UniqueID']
 RUBY
   cat >"$CA_B/launchctl" <<'SH'
 #!/bin/sh
+st=$CA_STATE
+printf '%s\n' "$*" >>"$st/launchctl.log"
 case "$1" in
-  list) cat "$CA_STATE/launchctl" ;;
+  list) cat "$st/launchctl" ;;
   print)
     case "$2" in
-      gui/*/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; [ "${2##*/}" = com.underground.agent-dream ] && { printf 'state = running\n\tpid = %s\n' "$(cat "$CA_STATE/launchctl_gui_pid" 2>/dev/null || printf 456)"; exit 0; }; exit 1 ;;
-      gui/*) [ ! -e "$CA_STATE/launchctl_gui_fail" ] || exit 1; exit 0 ;;
+      gui/*/*) [ ! -e "$st/launchctl_gui_fail" ] || exit 1; [ "${2##*/}" = com.underground.agent-dream ] && { printf 'state = running\n\tpid = %s\n' "$(cat "$st/launchctl_gui_pid" 2>/dev/null || printf 456)"; exit 0; }; exit 1 ;;
+      gui/*) [ ! -e "$st/launchctl_gui_fail" ] || exit 1; exit 0 ;;
+      system/underground.firewall)
+        [ -e "$st/firewall_loaded" ] || exit 1
+        if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
+        if [ -e "$st/firewall_loaded_mismatch" ]; then
+          printf 'path = /tmp/underground.firewall.plist\n'
+          printf 'program = /tmp/other-loader\n'
+          printf 'arguments = {\n'
+          printf '/tmp/other-loader\n'
+          printf -- '--root\n'
+          printf '/tmp\n'
+          printf '}\n'
+        else
+          printf 'path = /Library/LaunchDaemons/underground.firewall.plist\n'
+          printf 'program = /opt/underground/pf-load\n'
+          printf 'arguments = {\n'
+          printf '/opt/underground/pf-load\n'
+          printf -- '--root\n'
+          printf '/opt/underground\n'
+          printf '}\n'
+        fi
+        printf 'runs = %s\n' "$(cat "$st/firewall_runs" 2>/dev/null || printf 0)"
+        printf 'last exit code = %s\n' "$(cat "$st/firewall_exit" 2>/dev/null || printf 0)"
+        exit 0 ;;
+      system/underground.firewall-production)
+        [ -e "$st/firewall_prod_loaded" ] || exit 1
+        if [ -e "$st/firewall_prod_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
+        if [ -e "$st/firewall_prod_loaded_mismatch" ]; then
+          printf 'path = /tmp/underground.firewall-production.plist\n'
+          printf 'program = /tmp/other-loader\n'
+          printf 'arguments = {\n'
+          printf '/tmp/other-loader\n'
+          printf -- '--root\n'
+          printf '/tmp\n'
+          printf '}\n'
+        else
+          printf 'path = /Library/LaunchDaemons/underground.firewall-production.plist\n'
+          printf 'program = /opt/underground/pf-load-production\n'
+          printf 'arguments = {\n'
+          printf '/opt/underground/pf-load-production\n'
+          printf -- '--root\n'
+          printf '/opt/underground\n'
+          printf '}\n'
+        fi
+        printf 'runs = %s\n' "$(cat "$st/firewall_prod_runs" 2>/dev/null || printf 0)"
+        printf 'last exit code = %s\n' "$(cat "$st/firewall_prod_exit" 2>/dev/null || printf 0)"
+        exit 0 ;;
       *) exit 1 ;;
+    esac ;;
+  print-disabled)
+    if [ "$2" = system ]; then
+      if [ -e "$st/firewall_disabled_unreadable" ]; then exit 1; fi
+      printf 'disabled services = {\n'
+      if [ -e "$st/firewall_disabled" ]; then
+        printf '\t"underground.firewall" => disabled\n'
+      else
+        printf '\t"underground.firewall" => enabled\n'
+      fi
+      if [ -e "$st/firewall_prod_disabled" ]; then
+        printf '\t"underground.firewall-production" => disabled\n'
+      else
+        printf '\t"underground.firewall-production" => enabled\n'
+      fi
+      printf '}\n'
+      exit 0
+    fi
+    exit 1 ;;
+  enable) exit 0 ;;
+  bootstrap)
+    if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: bootstrap\n' >&2; exit 64; fi
+    case "$2" in
+      system)
+        case "$3" in
+          */underground.firewall.plist)
+            [ ! -e "$st/firewall_bootstrap_fail" ] || exit 1
+            [ -f "$3" ] || exit 1
+            touch "$st/firewall_loaded"
+            printf '1' >"$st/firewall_runs"
+            if [ -e "$st/firewall_run_exit" ]; then cat "$st/firewall_run_exit" >"$st/firewall_exit"; else printf '0' >"$st/firewall_exit"; fi
+            exit 0 ;;
+          */underground.firewall-production.plist)
+            [ ! -e "$st/firewall_prod_bootstrap_fail" ] || exit 1
+            [ -f "$3" ] || exit 1
+            touch "$st/firewall_prod_loaded"
+            printf '1' >"$st/firewall_prod_runs"
+            if [ -e "$st/firewall_prod_run_exit" ]; then cat "$st/firewall_prod_run_exit" >"$st/firewall_prod_exit"; else printf '0' >"$st/firewall_prod_exit"; fi
+            exit 0 ;;
+          */underground.tools.plist)
+            touch "$st/tools_daemon_loaded"
+            exit 0 ;;
+          *) exit 1 ;;
+        esac ;;
+      *) exit 1 ;;
+    esac ;;
+  kickstart)
+    if [ -e "$st/launchctl_unsupported" ]; then printf 'Unrecognized subcommand: kickstart\n' >&2; exit 64; fi
+    shift
+    [ "${1:-}" = "-k" ] && shift
+    case "${1:-}" in
+      system/underground.firewall)
+        [ -e "$st/firewall_loaded" ] || exit 3
+        [ ! -e "$st/firewall_kickstart_fail" ] || exit 1
+        runs=$(cat "$st/firewall_runs" 2>/dev/null || printf 0)
+        [ -n "$runs" ] || runs=0
+        printf '%s' "$((runs + 1))" >"$st/firewall_runs"
+        if [ -e "$st/firewall_run_exit" ]; then cat "$st/firewall_run_exit" >"$st/firewall_exit"; else printf '0' >"$st/firewall_exit"; fi
+        exit 0 ;;
+      system/underground.firewall-production)
+        [ -e "$st/firewall_prod_loaded" ] || exit 3
+        [ ! -e "$st/firewall_prod_kickstart_fail" ] || exit 1
+        runs=$(cat "$st/firewall_prod_runs" 2>/dev/null || printf 0)
+        [ -n "$runs" ] || runs=0
+        printf '%s' "$((runs + 1))" >"$st/firewall_prod_runs"
+        if [ -e "$st/firewall_prod_run_exit" ]; then cat "$st/firewall_prod_run_exit" >"$st/firewall_prod_exit"; else printf '0' >"$st/firewall_prod_exit"; fi
+        exit 0 ;;
+      *) exit 1 ;;
+    esac ;;
+  bootout)
+    case "$2" in
+      system/underground.firewall)
+        [ ! -e "$st/firewall_bootout_fail" ] || exit 1
+        if [ -e "$st/firewall_loaded" ]; then rm -f "$st/firewall_loaded"; exit 0; fi
+        exit 3 ;;
+      system/underground.firewall-production)
+        [ ! -e "$st/firewall_prod_bootout_fail" ] || exit 1
+        if [ -e "$st/firewall_prod_loaded" ]; then rm -f "$st/firewall_prod_loaded"; exit 0; fi
+        exit 3 ;;
+      *) exit 0 ;;
     esac ;;
   *) exit 1 ;;
 esac
@@ -495,6 +646,12 @@ ca_assert_gone() {
   rules=$(CA_STATE=$CA_ST CA_FS=$CA_FS "$CA_B/pfctl" -a com.apple/opt-underground -sr 2>/dev/null)
   assert_eq '' "$rules" 'the new anchor has no rules after take-back'
   [[ ! -e $CA_FS/opt/underground/pf.conf ]] || fail 'pf.conf was left behind'
+  [[ ! -e $CA_ST/firewall_loaded ]] || fail 'the firewall daemon is still loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall.plist ]] || fail 'the firewall plist was left behind'
+  [[ ! -e $CA_FS/opt/underground/pf-load ]] || fail 'the firewall loader was left behind'
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production ]] || fail 'production firewall files were left behind'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the production firewall plist was left behind'
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the production firewall daemon is still loaded'
 }
 
 t_40_1() {
@@ -1010,10 +1167,10 @@ t_40_23() {
 
 t_40_24() {
   ca_fixture
-  ca_root install
-  assert_eq 0 "$CA_RC" "first install succeeds ($(<"$CA_ERR"))"
   local before
   before=$(tree_digest "$CA_FS/Library")
+  ca_root install
+  assert_eq 0 "$CA_RC" "first install succeeds ($(<"$CA_ERR"))"
   ca_root remove
   assert_eq 0 "$CA_RC" "remove succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove ends with PASS'
@@ -1586,4 +1743,99 @@ t_40_44() {
   assert_eq 0 "$rc" "a sticky parent like /tmp is allowed ($(<"$CA_T/sticky.err"))"
   assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH' "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'owner PATH is fixed before staging'
   assert_contains "trap 'fwd QUIT' QUIT" "$(<"$UG_REPO_ROOT/core/bin/ug-setup")" 'bootstrap traps QUIT'
+}
+
+t_40_50() {
+  local rc=0 out err
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"]["stranger"] = {"UniqueID"=>"7001", "NFSHomeDirectory"=>"/var/empty", "PrimaryGroupID"=>"20", "UserShell"=>"/usr/bin/false", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-stranger"}
+    d["users"]["pad"] = {"UniqueID"=>"7000", "NFSHomeDirectory"=>"/var/empty", "PrimaryGroupID"=>"20", "UserShell"=>"/usr/bin/false", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-pad"}
+    d["groups"]["strangergrp"] = {"members"=>[], "GroupMembers"=>[], "NestedGroups"=>[], "PrimaryGroupID"=>"7001", "GeneratedUID"=>"GUID-strangergrp"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json"
+  printf 'stranger\n' >"$CA_ST/dscl_list_hide"
+  out=$CA_T/out; err=$CA_T/err
+  ca_cli --config "$CA_CONFIG" --check >"$out" 2>"$err" || rc=$?
+  assert_eq 77 "$rc" 'a planned uid held by another local user is refused'
+  assert_contains 'identity number already used' "$(<"$err")" 'the identity refusal names the collision'
+  assert_contains 'choose another identity' "$(<"$err")" 'the identity refusal says to choose another identity'
+  [[ ! -e $CA_ST/dscl.log || -z $(grep -E -- '-(create|delete) /Users/|dscl .* -create /Users/' "$CA_ST/dscl.log" 2>/dev/null) ]] || fail 'the identity refusal created a user'
+  ca_root install
+  assert_eq 77 "$CA_RC" "the root install refuses the colliding uid ($(<"$CA_ERR"))"
+  assert_contains 'identity number already used' "$(<"$CA_ERR")" 'the root install names the colliding identity'
+  [[ ! -e $CA_FS/opt/underground && ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the identity refusal left files behind'
+  ug_user_exists "$CA_NAME" && fail 'the identity refusal created the account'
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["groups"]["strangergrp"] = {"members"=>[], "GroupMembers"=>[], "NestedGroups"=>[], "PrimaryGroupID"=>"7001", "GeneratedUID"=>"GUID-strangergrp"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json"
+  rc=0; err=$CA_T/gid.err
+  ug_stage_group_make 7001 2>"$err" || rc=$?
+  assert_eq 1 "$rc" 'a planned stage gid held by another local group is refused'
+  assert_contains 'identity number already used' "$(<"$err")" 'the stage gid refusal names the collision'
+  assert_contains 'choose another identity' "$(<"$err")" 'the stage gid refusal says to choose another identity'
+  if ug_group_exists _ugstage; then fail 'the refused stage group was created'; fi
+}
+
+t_40_51() {
+  local all user before
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"][ARGV[1]] = {"UniqueID"=>"503", "NFSHomeDirectory"=>"/Users/#{ARGV[1]}", "PrimaryGroupID"=>"20", "UserShell"=>"/bin/zsh", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-#{ARGV[1]}", "RealName"=>"Existing Agent"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json" "$CA_NAME"
+  mkdir "$CA_FS/opt/underground"
+  chmod 755 "$CA_FS/opt/underground"
+  printf 'folder /opt/underground\nuser %s 503\nhome /Users/%s\n' "$CA_NAME" "$CA_NAME" >"$CA_FS/opt/underground/record"
+  chmod 444 "$CA_FS/opt/underground/record"
+  ug_plan_build
+  assert_eq 0 "${#ug_plan_refusals[@]}" 'a matching existing account is not refused'
+  ca_root install
+  assert_eq 0 "$CA_RC" "the install with a matching existing account succeeds ($(<"$CA_ERR"))"
+  user=$(/usr/bin/ruby -rjson -e 'u=JSON.parse(File.read(ARGV[0]))["users"][ARGV[1]]; puts "#{u && u["UniqueID"]} #{u && u["RealName"]}"' "$CA_ST/dscl.json" "$CA_NAME")
+  assert_eq '503 Existing Agent' "$user" 'the existing account keeps its uid and name'
+  if grep -qF -- "-create /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the matching install recreated the account'; fi
+  if grep -qF -- "-delete /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the matching install deleted the account'; fi
+  ca_fixture
+  ca_load_config
+  /usr/bin/ruby -rjson -e '
+    p = ARGV[0]
+    d = JSON.parse(File.read(p))
+    d["users"][ARGV[1]] = {"UniqueID"=>"503", "NFSHomeDirectory"=>"/Users/#{ARGV[1]}", "PrimaryGroupID"=>"20", "UserShell"=>"/bin/zsh", "Password"=>"*", "IsHidden"=>"1", "GeneratedUID"=>"GUID-#{ARGV[1]}", "RealName"=>"Existing Agent"}
+    File.write(p, JSON.generate(d))
+  ' "$CA_ST/dscl.json" "$CA_NAME"
+  mkdir "$CA_FS/opt/underground"
+  chmod 755 "$CA_FS/opt/underground"
+  printf 'folder /opt/underground\nuser %s 504\nhome /Users/%s\n' "$CA_NAME" "$CA_NAME" >"$CA_FS/opt/underground/record"
+  chmod 444 "$CA_FS/opt/underground/record"
+  before=$(<"$CA_FS/opt/underground/record")
+  ug_plan_build
+  assert_eq 77 "$(ug_plan_code)" 'an existing account with a different recorded uid is refused'
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  assert_contains 'identity differs from the record' "$all" 'the mismatch refusal names the identity difference'
+  assert_contains 'repair the mismatch without deleting the account' "$all" 'the mismatch refusal gives the non-destructive repair'
+  assert_contains 'uid 503' "$all" 'the mismatch refusal names the existing uid'
+  assert_contains 'uid 504' "$all" 'the mismatch refusal names the recorded uid'
+  ca_root install
+  assert_eq 77 "$CA_RC" "the root install refuses the mismatched uid ($(<"$CA_ERR"))"
+  assert_contains 'identity differs from the record' "$(<"$CA_ERR")" 'the root install names the identity difference'
+  assert_contains 'repair the mismatch without deleting the account' "$(<"$CA_ERR")" 'the root install gives the non-destructive repair'
+  user=$(/usr/bin/ruby -rjson -e 'u=JSON.parse(File.read(ARGV[0]))["users"][ARGV[1]]; puts "#{u && u["UniqueID"]} #{u && u["RealName"]}"' "$CA_ST/dscl.json" "$CA_NAME")
+  assert_eq '503 Existing Agent' "$user" 'the refused install leaves the existing account unchanged'
+  if grep -qF -- "-create /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the refused install created the account'; fi
+  if grep -qF -- "-delete /Users/$CA_NAME" "$CA_ST/dscl.log"; then fail 'the refused install deleted the account'; fi
+  [[ ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the refused install created a home'
+  [[ ! -e $CA_FS/opt/underground/authorized_keys ]] || fail 'the refused install wrote the key folder'
+  assert_eq "$before" "$(<"$CA_FS/opt/underground/record")" 'the refused install leaves the record unchanged'
 }

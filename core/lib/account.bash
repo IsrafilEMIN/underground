@@ -15,6 +15,54 @@ ug_user_uid() { ug_user_attr "$1" UniqueID; }
 ug_next_uid() {
   local u; u=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2 ~ /^[0-9]+$/ && $2 > m { m=$2 } END { print m+1 }') || u=0; (( u < 501 )) && u=501; printf '%s\n' "$u"
 }
+ug_uid_holders() {
+  local want=$1 n v
+  while IFS= read -r n; do
+    [[ -n $n ]] || continue
+    v=$(ug_user_uid "$n" 2>/dev/null || true)
+    [[ $v == "$want" ]] && printf '%s\n' "$n"
+  done < <(dscl . -list /Users 2>/dev/null)
+}
+ug_gid_holders() {
+  local want=$1 g v
+  while IFS= read -r g; do
+    [[ -n $g ]] || continue
+    v=$(ug_group_primary_gid "$g" 2>/dev/null || true)
+    [[ $v == "$want" ]] && printf '%s\n' "$g"
+  done < <(dscl . -list /Groups 2>/dev/null)
+}
+ug_uid_holder_other() {
+  local n
+  while IFS= read -r n; do
+    [[ -n $n && $n != "$2" ]] && { printf '%s\n' "$n"; return 0; }
+  done < <(ug_uid_holders "$1")
+  return 1
+}
+ug_gid_holder_other() {
+  local g
+  while IFS= read -r g; do
+    [[ -n $g && $g != "$2" ]] && { printf '%s\n' "$g"; return 0; }
+  done < <(ug_gid_holders "$1")
+  return 1
+}
+ug_identity_check_uid() {
+  local uid=$1 owner=$2 holder
+  [[ $uid =~ ^[0-9]+$ ]] || return 0
+  if holder=$(ug_uid_holder_other "$uid" "$owner"); then
+    printf 'identity number already used: uid %s is held by %s; choose another identity\n' "$uid" "$holder" >&2
+    return 1
+  fi
+  return 0
+}
+ug_identity_check_gid() {
+  local gid=$1 owner=$2 holder
+  [[ $gid =~ ^[0-9]+$ ]] || return 0
+  if holder=$(ug_gid_holder_other "$gid" "$owner"); then
+    printf 'identity number already used: gid %s is held by %s; choose another identity\n' "$gid" "$holder" >&2
+    return 1
+  fi
+  return 0
+}
 ug_is_admin() { dseditgroup -o checkmember -m "$1" admin >/dev/null 2>&1; }
 ug_user_wait=10
 ug_flush_users() { dscacheutil -flushcache || true; dsmemberutil flushcache || true; }
@@ -34,6 +82,7 @@ ug_user_create() {
 }
 ug_user_make() {
   if ug_user_exists "$1"; then return 0; fi
+  ug_identity_check_uid "$2" "$1" || return 1
   # macOS assigns GeneratedUID when it creates the record and forbids replacing it.
   ug_user_create "$1" || return 1
   if ! ug_user_create "$1" UniqueID "$2"; then
@@ -102,7 +151,13 @@ ug_keys_check() {
   local f c='' l; f=$(ug_keys_file_path); [[ -f $f && ! -L $f && $(ug_mode_of "$f") == 444 ]] || return 1
   for l in "${cfg_key_lines[@]}"; do c+="$l"$'\n'; done; [[ $(<"$f") == "${c%$'\n'}" ]]
 }
-ug_keys_undo() { ug_rm_exact "$(ug_keys_file_path)" || return 1; }
+ug_keys_undo() {
+  local dir
+  dir=$(ug_keys_dir_path)
+  [[ ! -L $dir ]] || return 1
+  ug_rm_exact "$(ug_keys_file_path)" || return 1
+  [[ ! -d $dir ]] || rmdir -- "$dir"
+}
 ug_stage_name=_ugstage
 ug_group_primary_gid() {
   local raw v
@@ -190,6 +245,7 @@ ug_stage_group_make() {
   local gid=$1
   [[ $gid =~ ^[0-9]+$ ]] && (( gid >= 400 )) || { printf 'bad staging group id %s\n' "$gid" >&2; return 1; }
   if ug_group_exists "$ug_stage_name"; then ug_stage_group_check "$gid"; return; fi
+  ug_identity_check_gid "$gid" "$ug_stage_name" || return 1
   dscl . -create "/Groups/$ug_stage_name" || { printf 'cannot create group %s\n' "$ug_stage_name" >&2; return 1; }
   if ! dscl . -create "/Groups/$ug_stage_name" PrimaryGroupID "$gid" ||
      ! dscl . -create "/Groups/$ug_stage_name" RealName 'Underground staging' ||
@@ -206,6 +262,7 @@ ug_stage_user_make() {
   [[ $uid =~ ^[0-9]+$ && $gid =~ ^[0-9]+$ ]] && (( uid >= 400 && gid >= 400 )) || { printf 'bad staging user ids %s %s\n' "$uid" "$gid" >&2; return 1; }
   ug_stage_group_check "$gid" || { printf 'staging group %s is not ready for gid %s\n' "$ug_stage_name" "$gid" >&2; return 1; }
   if ug_user_exists "$ug_stage_name"; then ug_stage_user_check "$uid" "$gid"; return; fi
+  ug_identity_check_uid "$uid" "$ug_stage_name" || return 1
   ug_user_create "$ug_stage_name" || { printf 'cannot create user %s\n' "$ug_stage_name" >&2; return 1; }
   if ! ug_user_create "$ug_stage_name" UniqueID "$uid"; then
     if out=$(dscl . -read "/Users/$ug_stage_name" UniqueID 2>&1) && [[ $out == 'No such key: UniqueID' ]]; then

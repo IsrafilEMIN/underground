@@ -31,6 +31,36 @@ svs_marker() {
   printf '%s-marker %s\n' "$2" "$3" >"$dir/marker.txt"
 }
 
+t_50_93() {
+  ug_mktemp_dir
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    PS_OWNER_UID=$(/usr/bin/id -u)
+    ps_make_work
+    local work=$PS_WORK rc=0
+    trap 'if [[ -d $work && ! -L $work ]]; then
+      /bin/rm -f -- "$work"/{.prove-services-owned,.unrecognized,withdraw-check.err,withdraw-approve.log,proof-services-old.marker.sh,install.log,checkout/evidence}
+      /bin/rmdir "$work/checkout" "$work" 2>/dev/null || :
+    fi' EXIT
+    mkdir "$work/checkout" || exit 91
+    printf 'keep\n' >"$work/checkout/evidence"
+    : >"$work/withdraw-check.err"
+    : >"$work/withdraw-approve.log"
+    : >"$work/proof-services-old.marker.sh"
+    : >"$work/.unrecognized"
+    ps_remove_work 2>"$UG_TMPDIR/err" || rc=$?
+    [[ $rc == 1 && $(<"$UG_TMPDIR/err") == *'.unrecognized'* ]] || exit 92
+    [[ -f $work/.unrecognized && -f $work/checkout/evidence && -f $work/.prove-services-owned ]] || exit 93
+    /bin/rm "$work/.unrecognized" || exit 94
+    ln -s "$UG_TMPDIR/err" "$work/install.log" || exit 95
+    if ps_remove_work 2>"$UG_TMPDIR/link.err"; then exit 96; fi
+    [[ -L $work/install.log && -f $UG_TMPDIR/err && -f $work/withdraw-approve.log ]] || exit 97
+    /bin/rm "$work/install.log" || exit 98
+    ps_remove_work || exit 99
+    [[ ! -e $work && -z $PS_WORK ]]
+  ) || fail "proof cleanup failed at step $?: unknown entries and links must preserve evidence; known artifacts must be removed"
+}
+
 t_50_43() {
   ug_mktemp_dir
   SVS_T=$UG_TMPDIR
@@ -89,9 +119,8 @@ t_50_43() {
   done
 }
 
-t_50_45() {
-  ug_mktemp_dir
-  local t=$UG_TMPDIR c=$UG_TMPDIR/checkout out tool=proof-tool alt=1.0.0
+svs_proof_checkout() {
+  local c=$1 tool=$2 alt=$3
   mkdir -p "$c/proof-services/owner" || fail 'cannot create proof checkout fixture'
   printf 'owner_only:\n  - proof-services/owner\n' >"$c/places.yml"
   : >"$c/proof-services/owner/own.sh"
@@ -100,8 +129,44 @@ t_50_45() {
     PS_CHECKOUT=$c
     PS_TOOL_NAME=$tool
     PS_TOOL_ALT=$alt
+    ps_write_failure_program
     ps_write_services_yml
-  ) 2>"$t/yml.err" || fail "cannot write proof services.yml: $(<"$t/yml.err")"
+  ) 2>"$UG_TMPDIR/yml.err" || fail "cannot write proof services.yml: $(<"$UG_TMPDIR/yml.err")"
+}
+
+t_50_94() {
+  ug_mktemp_dir
+  local c=$UG_TMPDIR/checkout
+  svs_proof_checkout "$c" proof-tool 1.0.0
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices - "$c" <<'RUBY' || fail 'late launchd wakes did not produce three pfail failures after the initial success'
+root = ARGV.fetch(0)
+entry = UG::Services.parse_services(root, { 'proof-tool' => '1.0.0' }).find { |s| s['name'] == 'pfail' }
+runner = UG::Services::Runner.new(root, {}, 'owner')
+program = File.join(root, entry.fetch('run').first.sub(/\Astore:/, ''))
+# The recorded times are completion times. Exercise both sides of a one-second boundary.
+[[0, 10, 21, 31, 41], [0, 10, 20, 30, 41]].each_with_index do |times, i|
+  [0, 1].each do |offset|
+    state = {}
+    exits = []
+    home = File.join(root, "home-#{i}-#{offset}")
+    times.each do |elapsed|
+      now = Time.at(1000 + elapsed - (elapsed.zero? ? offset : 0)).utc
+      decision = runner.schedule_decision(entry, state, now)
+      state.merge!(decision.fetch('updates'))
+      next unless decision.fetch('run')
+      system({ 'HOME' => home }, '/bin/sh', program, err: File::NULL)
+      exits << $?.exitstatus
+    end
+    abort "pfail exits #{exits.inspect} at #{times.inspect}, offset #{offset}" unless exits.take(4) == [0, 3, 3, 3]
+  end
+end
+RUBY
+}
+
+t_50_45() {
+  ug_mktemp_dir
+  local t=$UG_TMPDIR c=$UG_TMPDIR/checkout out tool=proof-tool alt=1.0.0
+  svs_proof_checkout "$c" "$tool" "$alt"
   cat >"$t/aone.rb" <<'RUBY'
 require 'services'
 root, tool, alt = ARGV

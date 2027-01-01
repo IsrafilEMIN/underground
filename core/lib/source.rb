@@ -1,6 +1,7 @@
 require_relative 'sync' unless defined?(UG::Error)
 require 'digest'
 require 'fileutils'
+require 'json'
 require 'shellwords'
 require 'tmpdir'
 require 'uri'
@@ -17,11 +18,317 @@ module UG
     HOST_PORT = /\A(?:\[[0-9A-Fa-f:.]+\]|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?::([0-9]{1,5}))?\z/.freeze
     OUT_LIMIT = 16 * 1024 * 1024
     ERR_LIMIT = 8192
+    BINDING_FILE = 'source-binding.json'.freeze
+    BINDING_CORE_FIELDS = %w[format installation mode source remote branch source_id].freeze
+    BINDING_MODES = %w[local-git folder git-url].freeze
+    BINDING_CHANGE_FIELDS = %w[installation mode source remote branch source_id].freeze
+    HEX64 = /\A[0-9a-f]{64}\z/.freeze
+    APPROVAL_ACTION = 'run ug-sync --check, then approve the source binding with ug-setup --approve-source <plan-id>'.freeze
 
     attr_reader :unpushed
 
     def self.settings_error(text)
       UG::Error.new(78, 'source-settings', text, 'correct the source settings in host.yml')
+    end
+
+    def self.binding_path(data)
+      File.join(data.to_s, BINDING_FILE)
+    end
+
+    def self.installation_id(config)
+      account = config.is_a?(Hash) && config['account'].is_a?(Hash) ? config['account'] : {}
+      Digest::SHA256.hexdigest("#{account['owner']}:#{account['name']}@#{account['folder']}")
+    end
+
+    def self.binding_core(doc)
+      return nil unless doc.is_a?(Hash)
+      return nil unless BINDING_CORE_FIELDS.all? { |key| doc.key?(key) }
+      BINDING_CORE_FIELDS.each_with_object({}) { |key, out| out[key] = doc[key] }
+    end
+
+    def self.plan_id(doc)
+      core = binding_core(doc)
+      return nil unless core
+      Digest::SHA256.hexdigest(JSON.generate(core))
+    end
+
+    def self.binding_doc?(doc)
+      return false unless doc.is_a?(Hash)
+      core = binding_core(doc)
+      return false unless core && binding_core_valid?(core)
+      plan = doc['plan_id']
+      return false unless plan.is_a?(String) && HEX64.match?(plan)
+      return false unless plan == Digest::SHA256.hexdigest(JSON.generate(core))
+      approved = doc['approved_at']
+      approved.is_a?(String) && !approved.empty? && approved !~ /[\x00-\x1f\x7f]/
+    end
+
+    def self.binding_core_valid?(core)
+      return false unless core.is_a?(Hash)
+      return false unless core['format'] == 1
+      installation = core['installation']
+      return false unless installation.is_a?(String) && HEX64.match?(installation)
+      mode = core['mode']
+      return false unless BINDING_MODES.include?(mode)
+      source = core['source']
+      return false unless source.is_a?(String) && source.valid_encoding? && !source.empty? && source !~ /[\x00-\x1f\x7f]/
+      remote = core['remote']
+      branch = core['branch']
+      case mode
+      when 'local-git'
+        return false unless normalized_local_path?(source)
+        return false unless valid_binding_remote?(remote)
+        return false unless branch.is_a?(String) && UG.valid_branch?(branch)
+      when 'folder'
+        return false unless normalized_local_path?(source)
+        return false unless remote.nil? && branch.nil?
+      when 'git-url'
+        return false if source.start_with?('/')
+        begin
+          Source.validate_source!(source)
+        rescue UG::Error
+          return false
+        end
+        return false unless remote.nil?
+        return false unless branch.is_a?(String) && UG.valid_branch?(branch)
+      end
+      expected =
+        if mode == 'git-url'
+          Digest::SHA256.hexdigest(JSON.generate([source, branch]))
+        else
+          Digest::SHA256.hexdigest(JSON.generate([mode, source, remote, branch]))
+        end
+      core['source_id'] == expected
+    end
+
+    def self.normalized_local_path?(path)
+      path.is_a?(String) && path.valid_encoding? && path.start_with?('/') && path.length > 1 &&
+        path !~ /[\x00-\x1f\x7f]/ && File.expand_path(path) == path
+    end
+
+    def self.valid_binding_remote?(remote)
+      return false unless remote.is_a?(String) && remote.valid_encoding?
+      return false if remote.empty? || remote.include?('~') || remote =~ /[\x00-\x1f\x7f]/
+      return normalized_local_path?(remote) if remote.start_with?('/')
+      begin
+        Source.validate_source!(remote)
+      rescue UG::Error
+        return false
+      end
+      !remote.start_with?('/')
+    end
+
+    def self.binding_state(binding, stored)
+      binding = {} unless binding.is_a?(Hash)
+      mode = binding['mode']
+      if mode == 'git-url'
+        return { 'status' => 'explicit', 'changes' => [], 'requires_approval' => false, 'plan_id' => nil }
+      end
+      core = binding_core(binding)
+      computed = core ? Digest::SHA256.hexdigest(JSON.generate(core)) : nil
+      if stored.nil?
+        if mode == 'folder'
+          return { 'status' => 'plain-folder', 'changes' => [], 'requires_approval' => false, 'plan_id' => nil }
+        end
+        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => true, 'plan_id' => computed }
+      end
+      stored_hash = stored.is_a?(Hash) ? stored : {}
+      changes = BINDING_CHANGE_FIELDS.reject { |field| binding[field] == stored_hash[field] }
+      if changes.empty?
+        { 'status' => 'bound', 'changes' => [], 'requires_approval' => false, 'plan_id' => computed }
+      else
+        { 'status' => 'changed', 'changes' => changes, 'requires_approval' => true, 'plan_id' => computed }
+      end
+    end
+
+    def self.binding_status(config, data: nil)
+      source = new(config, '')
+      binding = source.binding
+      stored = data.nil? ? nil : read_binding(data)
+      binding_state(binding, stored).merge('binding' => binding)
+    end
+
+    def self.binding_preview(binding, state, commit: nil)
+      core = binding_core(binding) || {}
+      core.merge(
+        'status' => state['status'],
+        'changes' => state['changes'],
+        'requires_approval' => state['requires_approval'],
+        'plan_id' => state['plan_id'],
+        'commit' => commit
+      )
+    end
+
+    def self.read_binding(data)
+      dir = data.to_s
+      dir_st = begin
+        File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise binding_unsafe('the source binding path cannot be read')
+      end
+      if dir_st && (dir_st.symlink? || !dir_st.directory?)
+        raise binding_unsafe('the owner data folder is missing or unsafe')
+      end
+      path = binding_path(dir)
+      st = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise binding_unsafe('the source binding path cannot be read')
+      end
+      return nil unless st
+      unless st.file? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o600
+        raise binding_unsafe('the source binding is not a plain owner file')
+      end
+      raise binding_unsafe('the source binding is not valid') if st.size > 65_536
+      raw = begin
+        File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+      rescue SystemCallError
+        raise binding_unsafe('the source binding path cannot be read')
+      end
+      raise binding_unsafe('the source binding is not valid') unless raw.is_a?(String) && raw.bytesize <= 65_536
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        raise binding_unsafe('the source binding is not valid')
+      end
+      raise binding_unsafe('the source binding is not valid') unless binding_doc?(doc)
+      doc
+    end
+
+    def self.write_binding(data, doc, now: Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ'))
+      core = binding_core(doc)
+      raise binding_unsafe('the source binding is not valid') unless core && binding_core_valid?(core)
+      stored = core.merge(
+        'plan_id' => Digest::SHA256.hexdigest(JSON.generate(core)),
+        'approved_at' => now
+      )
+      raise binding_unsafe('the source binding is not valid') unless binding_doc?(stored)
+      dir = data.to_s
+      st = begin
+        File.lstat(dir)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise binding_unsafe('the owner data folder is missing or unsafe')
+      end
+      unless st && st.directory? && !st.symlink? && st.uid == Process.euid && (st.mode & 0o777) == 0o700
+        raise binding_unsafe('the owner data folder is missing or unsafe')
+      end
+      path = binding_path(dir)
+      existing = begin
+        File.lstat(path)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        nil
+      rescue SystemCallError
+        raise binding_unsafe('the source binding path cannot be read')
+      end
+      if existing && !(existing.file? && !existing.symlink? && existing.uid == Process.euid)
+        raise binding_unsafe('the source binding is not a plain owner file')
+      end
+      begin
+        UG.atomic(path, JSON.generate(stored) + "\n", 0o600)
+      rescue SystemCallError
+        raise binding_unsafe('the source binding cannot be written')
+      end
+      stored
+    end
+
+    def self.approved_binding_doc(preview_json, plan_id)
+      doc =
+        if preview_json.is_a?(Hash)
+          preview_json
+        else
+          begin
+            JSON.parse(preview_json.to_s)
+          rescue JSON::ParserError
+            nil
+          end
+        end
+      if doc.is_a?(Hash) && doc['error'].is_a?(Hash)
+        failure = doc['error']
+        raise Error.new(failure['code'].to_i, failure['id'].to_s, failure['text'].to_s, failure['do'].to_s)
+      end
+      if doc.is_a?(Hash) && doc.key?('code') && !doc.key?('source_binding') && !doc.key?('mode')
+        raise Error.new(doc['code'].to_i, doc['id'].to_s, doc['text'].to_s, doc['do'].to_s)
+      end
+      preview =
+        if doc.is_a?(Hash) && doc['source_binding'].is_a?(Hash)
+          doc['source_binding']
+        elsif doc.is_a?(Hash) && doc.key?('mode') && doc.key?('status')
+          doc
+        end
+      raise binding_not_approved unless preview.is_a?(Hash)
+      status = preview['status']
+      if %w[bound explicit plain-folder].include?(status)
+        raise Error.new(2, 'source-binding', 'nothing to approve', 'the source binding needs no approval')
+      end
+      raise binding_not_approved unless %w[approval-required changed].include?(status) && preview['requires_approval'] == true
+      core = binding_core(preview)
+      raise binding_not_approved unless core && binding_core_valid?(core)
+      expected = Digest::SHA256.hexdigest(JSON.generate(core))
+      raise binding_not_approved unless preview['plan_id'] == expected && plan_id == expected
+      core.merge(
+        'plan_id' => expected,
+        'approved_at' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%SZ')
+      )
+    end
+
+    def self.approve_binding(data, preview_json, plan_id)
+      doc = approved_binding_doc(preview_json, plan_id)
+      write_binding(data, doc, now: doc['approved_at'])
+    end
+
+    def self.preview(config, data: nil)
+      require_relative 'places' unless defined?(UG::Places)
+      stored = data.nil? ? nil : read_binding(data)
+      temp = nil
+      begin
+        temp = Dir.mktmpdir('ug-source-preview-')
+        File.chmod(0o700, temp)
+        owner = File.join(temp, 'owner')
+        store = File.join(temp, 'config')
+        Dir.mkdir(owner, 0o700)
+        File.chmod(0o700, owner)
+        Dir.mkdir(store, 0o755)
+        File.chmod(0o755, store)
+        source = new(config, owner)
+        binding = source.binding
+        state = binding_state(binding, stored)
+        enriched = config.merge('source_binding' => binding)
+        places = UG::Places.new(enriched, owner, store)
+        result = nil
+        commit = nil
+        source.with_snapshot(nil) do |dir, version|
+          result = places.deliver(dir, version, check: true)
+          commit = version
+          result['source_binding'] = binding_preview(binding, state, commit: version)
+        end
+        result['commit'] = commit
+        result['unpushed'] = source.unpushed
+        result
+      ensure
+        FileUtils.rm_rf(temp) if temp
+      end
+    end
+
+    def self.binding_unsafe(text, action = 'fix what the message names; nothing was changed')
+      Error.new(77, 'source-binding-unsafe', text, action)
+    end
+
+    def self.binding_not_approved
+      Error.new(78, 'source-binding', 'source binding not approved', APPROVAL_ACTION)
+    end
+
+    def self.validate_local_settings!(config)
+      return config unless config.is_a?(Hash)
+      source = config['source']
+      return config unless source.is_a?(String) && source.start_with?('/')
+      new(config, '').send(:validate_config)
+      config
     end
 
     def self.local_folder?(source)
@@ -177,10 +484,14 @@ module UG
       @unpushed = false
     end
 
+    def binding
+      @binding ||= build_binding(resolved_settings)
+    end
+
     def with_snapshot(previous_commit = nil)
       raise ArgumentError, 'with_snapshot needs a block' unless block_given?
       @unpushed = false
-      settings = validate_config
+      settings = resolved_settings
       fetched = prepare_fetched_dir
       snapshot = nil
       begin
@@ -192,6 +503,32 @@ module UG
     end
 
     private
+
+    def resolved_settings
+      @resolved_settings ||= validate_config
+    end
+
+    def build_binding(settings)
+      mode = settings[:mode]
+      source = mode == 'git-url' ? @config['source'] : settings[:local]
+      remote = mode == 'local-git' ? settings[:url] : nil
+      branch = settings[:branch]
+      source_id =
+        if mode == 'git-url'
+          Digest::SHA256.hexdigest(JSON.generate([source, branch]))
+        else
+          Digest::SHA256.hexdigest(JSON.generate([mode, source, remote, branch]))
+        end
+      {
+        'format' => 1,
+        'installation' => Source.installation_id(@config),
+        'mode' => mode,
+        'source' => source,
+        'remote' => remote,
+        'branch' => branch,
+        'source_id' => source_id
+      }
+    end
 
     def settings_error(text)
       self.class.settings_error(text)
@@ -244,12 +581,7 @@ module UG
       auth = @config['git_auth']
       if auth
         raise settings_error('git_auth must be an absolute file path') unless auth.is_a?(String) && auth.start_with?('/') && auth !~ /[\x00-\x1f\x7f]/
-        readable = begin
-          File.file?(auth) && File.readable?(auth)
-        rescue SystemCallError
-          false
-        end
-        raise settings_error('git_auth cannot be read') unless readable
+        guard_credential!(auth)
       end
 
       kind =
@@ -270,32 +602,112 @@ module UG
         raise settings_error('missing branch') if raw_branch.nil? || raw_branch.empty?
         branch = raw_branch
       end
-      { branch: branch, git_auth: auth }.merge(kind)
+      mode =
+        if source.start_with?('/')
+          kind[:kind] == :folder ? 'folder' : 'local-git'
+        else
+          'git-url'
+        end
+      { branch: branch, git_auth: auth, mode: mode }.merge(kind)
     end
 
     def valid_branch_name?(branch)
       UG.valid_branch?(branch)
     end
 
-    def classify_local(source, auth)
+    def credential_guard_error
+      UG::Error.new(77, 'source-credential', 'owner credential refused: git_auth is not a private owner file', 'ask the owner to protect the key file')
+    end
+
+    def checkout_guard_error(kind)
+      what = kind == :folder ? 'local source folder' : 'checkout'
+      UG::Error.new(77, 'source-checkout', "protected checkout ref refused: the #{what} is not owner-protected", 'ask the owner to fix its ownership and mode')
+    end
+
+    def protected_local_entry?(st)
+      (st.uid == Process.euid || st.uid == 0) && (st.mode & 0o022).zero?
+    end
+
+    def guard_credential!(auth)
       st = begin
-        File.lstat(source)
+        File.lstat(auth)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        raise settings_error('git_auth cannot be read')
+      rescue SystemCallError
+        raise settings_error('git_auth cannot be read')
+      end
+      raise credential_guard_error unless st.file? && !st.symlink?
+      raise credential_guard_error unless st.uid == Process.euid && (st.mode & 0o077).zero?
+      parent = File.dirname(auth)
+      pst = begin
+        File.lstat(parent)
+      rescue SystemCallError
+        nil
+      end
+      protected_parent = pst && pst.directory? && !pst.symlink? &&
+                         (pst.uid == Process.euid || pst.uid == 0) &&
+                         ((pst.mode & 0o022).zero? || (pst.mode & 0o1000) != 0)
+      raise credential_guard_error unless protected_parent
+      readable = begin
+        File.file?(auth) && File.readable?(auth)
+      rescue SystemCallError
+        false
+      end
+      raise settings_error('git_auth cannot be read') unless readable
+    end
+
+    def guard_local_tree!(path, root_st, kind)
+      raise checkout_guard_error(kind) unless protected_local_entry?(root_st)
+      stack = [path]
+      until stack.empty?
+        current = stack.pop
+        entries = begin
+          Dir.entries(current)
+        rescue SystemCallError
+          raise settings_error('the local source cannot be read')
+        end
+        entries.each do |name|
+          next if name == '.' || name == '..'
+          child = File.join(current, name)
+          st = begin
+            File.lstat(child)
+          rescue SystemCallError
+            raise settings_error('the local source cannot be read')
+          end
+          raise checkout_guard_error(:git) if current == path && name == '.git' && st.symlink?
+          next if st.symlink?
+          next unless st.directory? || st.file?
+          raise checkout_guard_error(kind) unless protected_local_entry?(st)
+          stack << child if st.directory?
+        end
+      end
+    end
+
+    def classify_local(source, auth)
+      path = File.expand_path(source)
+      unless path.start_with?('/') && path.length > 1 && path !~ /[\x00-\x1f\x7f]/
+        raise settings_error('source is missing or invalid')
+      end
+      st = begin
+        File.lstat(path)
       rescue SystemCallError
         nil
       end
       raise settings_error('the local source does not exist') unless st
       raise settings_error('the local source is not a folder') unless st.directory? && !st.symlink?
-      if git_repo_at?(source)
-        url, protocols, ssh = local_remote(source, auth)
-        { kind: :git, local: source, url: url, protocols: protocols, ssh: ssh }
+      if git_repo_at?(path)
+        guard_local_tree!(path, st, :git)
+        url, protocols, ssh = local_remote(path, auth)
+        { kind: :git, local: path, url: url, protocols: protocols, ssh: ssh }
       else
+        guard_local_tree!(path, st, :folder)
         readable = begin
-          File.readable?(source) && File.executable?(source)
+          File.readable?(path) && File.executable?(path)
         rescue SystemCallError
           false
         end
         raise settings_error('the local source cannot be read') unless readable
-        { kind: :folder, local: source }
+        { kind: :folder, local: path }
       end
     end
 
@@ -312,11 +724,14 @@ module UG
       raise settings_error('cannot read the local source') unless status == 0
       names = out.split(/\r?\n/).map(&:strip).reject(&:empty?)
       raise settings_error('the local source has no remote') if names.empty?
-      name = names.include?('origin') ? 'origin' : names.first
+      raise settings_error('the local source has more than one remote') if names.length > 1
+      name = names.first
       status, out, _ = run_command(git_command(['-C', source, 'config', '--get', "remote.#{name}.url"]), env, FETCH_TIMEOUT)
       raise settings_error('cannot read the local source remote') unless status == 0
-      url = out.lines.first.to_s.strip
-      raise settings_error('the local source remote is not valid') if url.empty?
+      raw = out.to_s.sub(/\n\z/, '')
+      raise settings_error('the local source remote is not valid') if raw =~ /[\x00-\x1f\x7f]/
+      url = raw.strip
+      raise settings_error('the local source remote is not valid') if url.empty? || url.include?('~')
       resolved = resolve_local_remote(url, source)
       [resolved, local_protocols(resolved), ssh_url?(resolved)]
     end
@@ -326,9 +741,11 @@ module UG
     end
 
     def resolve_local_remote(url, source)
-      return url if url.start_with?('/')
+      invalid = url.nil? || url.empty? || url.include?('~') || url =~ /[\x00-\x1f\x7f]/
+      raise settings_error('the local source remote is not valid') if invalid
+      return File.expand_path(url) if url.start_with?('/')
       return url if url.include?('://') || SCP_LIKE.match(url)
-      raise settings_error('the local source remote is not valid') if url.include?(':') || url =~ /[\x00-\x1f\x7f]/
+      raise settings_error('the local source remote is not valid') if url.include?(':')
       File.expand_path(url, source)
     end
 
@@ -336,6 +753,8 @@ module UG
       Source.validate_source!(url)
       return 'file' if url.start_with?('/') || url =~ FILE_SCHEME
       'https:ssh'
+    rescue UG::Error
+      raise settings_error('the local source remote is not valid')
     end
 
     def prepare_fetched_dir

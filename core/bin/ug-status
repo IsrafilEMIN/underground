@@ -37,6 +37,15 @@ if json_out
   puts JSON.generate(status)
 else
   puts "underground: #{status['state']}"
+  age = status['age_seconds']
+  puts "  age: #{age ? "#{age}s" : 'unknown'}"
+  stale = case status['stale']
+          when true then 'yes'
+          when false then 'no'
+          else 'unknown'
+          end
+  puts "  stale: #{stale}"
+  puts "  event cursor: #{status['event_cursor'] || 'unknown'}"
   status['facts'].each { |fact| puts "  #{fact['name']}: #{fact['text']}" }
   status['messages'].each { |msg| puts "  ! #{msg['text']} (#{msg['do']})" }
 end

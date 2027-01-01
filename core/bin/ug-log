@@ -3,21 +3,41 @@ require 'json'
 require 'etc'
 require_relative '../lib/messages'
 
+def log_emit(obj, line, json_out)
+  if json_out
+    puts(line || JSON.generate(obj))
+  else
+    puts "#{obj['time']} #{obj['level']} #{obj['block']} [run #{obj['run']}] #{obj['text']}"
+  end
+end
+
 program = 'ug-log'
 if ARGV == ['help', 'exits']
   print UG::Messages.codes_text
   exit 0
 end
 config_path = nil
+published = nil
+events = false
 name = nil
 last = nil
 run_filter = nil
+cursor_filter = nil
+stream_filter = nil
+all_events = false
 follow = false
 json_out = false
 args = ARGV.dup
 until args.empty?
   arg = args.shift
   case arg
+  when '--events'
+    events = true
+  when '--published'
+    published = args.shift
+    UG::Messages.stop(program, 'usage', '--published needs a path') if published.to_s.empty?
+  when /\A--published=(.*)\z/
+    published = Regexp.last_match(1)
   when '--config'
     if args.empty?
       UG::Messages.stop(program, 'usage', 'usage: ug-log --config PATH [NAME] [--last N] [--run ID] [--follow] [--json]')
@@ -45,6 +65,32 @@ until args.empty?
     run_filter = value
   when /\A--run=(.*)\z/
     run_filter = Regexp.last_match(1)
+  when '--stream', '--stream-id'
+    value = args.shift
+    if value.nil? || value.empty?
+      UG::Messages.stop(program, 'usage', '--stream needs a stream id')
+    end
+    stream_filter = value
+  when /\A--stream=(.*)\z/, /\A--stream-id=(.*)\z/
+    value = Regexp.last_match(1)
+    if value.empty?
+      UG::Messages.stop(program, 'usage', '--stream needs a stream id')
+    end
+    stream_filter = value
+  when '--cursor'
+    value = args.shift
+    if value.nil? || value !~ /\A[0-9]+\z/
+      UG::Messages.stop(program, 'usage', '--cursor needs a non-negative number')
+    end
+    cursor_filter = value.to_i
+  when /\A--cursor=(.*)\z/
+    value = Regexp.last_match(1)
+    if value !~ /\A[0-9]+\z/
+      UG::Messages.stop(program, 'usage', '--cursor needs a non-negative number')
+    end
+    cursor_filter = value.to_i
+  when '--all'
+    all_events = true
   when '--follow'
     follow = true
   when '--json'
@@ -59,6 +105,89 @@ until args.empty?
     end
   end
 end
+if (!cursor_filter.nil? || all_events) && !events
+  UG::Messages.stop(program, 'usage', '--cursor and --all require --events')
+end
+if !stream_filter.nil? && !events
+  UG::Messages.stop(program, 'usage', '--stream requires --events')
+end
+if !cursor_filter.nil? && all_events
+  UG::Messages.stop(program, 'usage', 'use either --cursor or --all, not both')
+end
+if events && (!published || !json_out || name)
+  UG::Messages.stop(program, 'usage', '--events requires --published PATH --json and no block name')
+end
+if published
+  if config_path || follow || published.empty?
+    UG::Messages.stop(program, 'usage', 'use --published PATH without --config or --follow')
+  end
+  begin
+    snapshot = UG::Messages.read_status(published)
+  rescue UG::Error => error
+    UG::Messages.fail_with(program, error)
+  end
+  run = snapshot['run']
+  last_run = snapshot['last_run']
+  replay = events && (!cursor_filter.nil? || all_events)
+  base_valid = run.is_a?(String) && run.match?(/\A[0-9]+\z/) && UG::Messages.parse_time(last_run)
+  if events
+    records = snapshot['events']
+    valid = base_valid && UG::Messages.valid_public_events?(records, latest: true, run: run, time: last_run)
+  else
+    records = snapshot['log']
+    valid = base_valid && records.is_a?(Array) && records.size == 1 && records.all? do |row|
+      row.is_a?(Hash) && row['format'] == 1 && row['run'] == run &&
+        row['time'] == last_run && row['block'] == 'sync' &&
+        %w[info error].include?(row['level']) && row['text'].is_a?(String)
+    end
+  end
+  UG::Messages.stop(program, 'settings', 'missing or invalid public records; run ug-sync') unless valid
+  if events
+    stream_id = snapshot['stream_id']
+    if stream_filter
+      unless UG::Messages.valid_stream_id?(stream_id) && stream_id == stream_filter
+        UG::Messages.resync('stream_mismatch')
+      end
+    elsif snapshot.key?('stream_id') && !UG::Messages.valid_stream_id?(stream_id)
+      UG::Messages.resync('stream_mismatch')
+    end
+  end
+  if replay
+    event_cursor = snapshot['event_cursor']
+    unless event_cursor.is_a?(Integer) && event_cursor >= 0
+      UG::Messages.stop(program, 'settings', 'missing or invalid event cursor; run ug-sync')
+    end
+    history = snapshot['event_history']
+    unless UG::Messages.valid_event_history?(history, event_cursor)
+      UG::Messages.stop(program, 'settings', 'missing or invalid event history; run ug-sync')
+    end
+    overlap = [records.size, history.size].min
+    if !records.empty? && (overlap == 0 || history.last(overlap) != records.last(overlap))
+      UG::Messages.stop(program, 'settings', 'the event history does not match the status; run ug-sync')
+    end
+    if all_events
+      unless event_cursor == 0 || (!history.empty? && history.first['cursor'] == 1)
+        UG::Messages.resync('out_of_retention')
+      end
+      records = history
+    elsif cursor_filter > event_cursor
+      UG::Messages.resync('cursor_future')
+    elsif cursor_filter == event_cursor
+      records = []
+    elsif history.empty? || history.first['cursor'] > cursor_filter + 1
+      UG::Messages.resync(cursor_filter == 0 ? 'out_of_retention' : 'cursor_expired')
+    else
+      records = history.select { |row| row['cursor'] > cursor_filter }
+    end
+    records = records.select { |row| row['run'] == run_filter } if run_filter
+  else
+    exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
+  end
+  records = records.last(last) if last && last < records.size
+  records.each { |row| log_emit(row, nil, json_out) }
+  exit 0
+end
+
 if config_path.nil? || config_path.empty?
   UG::Messages.stop(program, 'settings', 'missing --config <path>')
 end
@@ -76,14 +205,6 @@ def log_parse(line, name, run_filter)
   return nil if name && obj['block'] != name
   return nil if run_filter && obj['run'] != run_filter
   [obj, line]
-end
-
-def log_emit(obj, line, json_out)
-  if json_out
-    puts line
-  else
-    puts "#{obj['time']} #{obj['level']} #{obj['block']} [run #{obj['run']}] #{obj['text']}"
-  end
 end
 
 begin

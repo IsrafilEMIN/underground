@@ -105,8 +105,9 @@ usage: tests/prove-tools --config <host.yml>
 Run as the Mac owner. <host.yml> is the owner's step 1 or step 2 host file
 for the new account (default name underground, folder /opt/underground). The
 account must already exist; no sync or tools runtime may be installed. Retained
-data is accepted only when it is marked as proof state from this or the step 2
-proof. The real input file is never modified.
+data must be marked as sync, tool or service proof state. The proof keeps
+service inputs and approves removal of only its temporary held file.
+The real input file is never modified.
 
 The proof creates a fresh owner-only work folder under /private/tmp with a
 local bare git remote (branch next), a private checkout and a local JSON alert
@@ -116,12 +117,13 @@ at that local remote, and runs:
   core/bin/ug-setup --config <generated> --prove
 
 Then it proves through launchd, the real root daemon and SSH as the agent
-account: no tools.yml gives one safe held placement message; real pinned omp
+account: an unrequested tool holds one placement; real pinned omp
 19.8.9 -> 19.8.12 and gh 2.103.2/2.103.3 switch/revert; running omp keeps its
 old version while new invocations use the new one; revert uses the stored
 version without a download; missing version, wrong checksum, a tool that does
 not start and a missing release each keep the current version with one local
-alert and recover; a symlink wish and a bad owner-written wish are refused by
+alert and recover; a network failure retries after five minutes; a symlink
+wish and a bad owner-written wish are refused by
 the root service; agent write attacks on protected paths fail; _ugstage has no
 login, admin/extra groups or leftover tool process, and protected folders/ACLs grant it
 no write; ug-setup --remove-sync removes the runtime and keeps the account,
@@ -485,11 +487,14 @@ load_config() {
 }
 
 has_proof_marker() {
-  local dir=$1 f found=0
-  for f in "$dir/proof-tools/marker.txt" "$dir/proof-sync/marker.txt"; do
-    if [[ -f $f && ! -L $f && -r $f ]] && /usr/bin/grep -Eq '^(proof-tools-marker|proof-sync-marker) [0-9a-f]{32}$' "$f"; then
-      found=1
-    fi
+  local dir=$1 name f found=0
+  [[ -d $dir && ! -L $dir ]] || return 1
+  for name in proof-tools proof-sync proof-services; do
+    f=$dir/$name/marker.txt
+    [[ -e $dir/$name || -L $dir/$name ]] || continue
+    [[ -d $dir/$name && ! -L $dir/$name && -f $f && ! -L $f && -r $f ]] || return 1
+    "$RUBY" -e 'exit(/\A#{ARGV[1]}-marker [0-9a-f]{32}\n?\z/.match?(File.binread(ARGV[0], 128)) ? 0 : 1)' "$f" "$name" || return 1
+    found=1
   done
   (( found ))
 }
@@ -559,7 +564,7 @@ check_retained_tools() {
     [[ -d $folder/tools && ! -L $folder/tools ]] || die "retained tools path $folder/tools is not a plain folder" 77
     [[ $(uid_of "$folder/tools") == 0 && $(mode_of "$folder/tools") == 755 ]] ||
       die "retained tools folder is not root 755" 77
-    check_store_marked || die "retained tools store is not from tests/prove-tools/prove-sync; refusing to touch it" 77
+    check_store_marked || die "retained tools store has no verified proof marker; refusing to touch it" 77
     while IFS= read -r entry; do
       [[ -n $entry ]] || continue
       case $entry in
@@ -577,6 +582,9 @@ check_retained_tools() {
         case $name:$entry in
           omp:$OMP_OLD|omp:$OMP_NEW|omp:current|omp:.manifest-$OMP_OLD|omp:.manifest-$OMP_NEW) ;;
           gh:$GH_OLD|gh:$GH_NEW|gh:current|gh:.manifest-$GH_OLD|gh:.manifest-$GH_NEW) ;;
+          omp:.test-$OMP_OLD|omp:.test-$OMP_NEW|gh:.test-$GH_OLD|gh:.test-$GH_NEW)
+            [[ -f $p/$entry && ! -L $p/$entry && $(uid_of "$p/$entry") == 0 && $(mode_of "$p/$entry") == 444 ]] ||
+              die "unsafe retained test metadata $name/$entry" 77 ;;
           *) die "retained tool $name holds unexpected entry $entry; refusing to touch it" 77 ;;
         esac
       done < <(/bin/ls -A "$p" 2>/dev/null || true)
@@ -640,7 +648,7 @@ preflight_state() {
     [[ -n $entry ]] || continue
     kind=${entry%% *}
     case $kind in
-      folder|user|home|keys|sshfile|groupmember|pfconf|anchor) ;;
+      folder|user|home|keys|sshfile|groupmember|pfconf|anchor|pfloader|pfdaemon) ;;
       stageuser|stagegroup) ;;
       syncowner|syncconfig|syncstatus|toolswish|toolstools|toolslog) any_retained=1 ;;
       *) die "the account record holds an unknown marker: $entry" 77 ;;
@@ -714,6 +722,36 @@ make_work() {
   chmod 600 "$work/.prove-tools-owned" || die "cannot protect the work marker"
 }
 
+prepare_proof_places() {
+  local prev=$folder/config/current name file target
+  printf 'places:\n  - from: proof-tools/marker.txt\n' >"$checkout/places.yml" || return 1
+  # Omitting a previously delivered declaration is not a request to clear it.
+  if [[ -f $folder/wish/tools.json ]] || (( prior_tools_data )); then
+    write_tools_yml empty || return 1
+  fi
+  [[ -L $prev ]] || return 0
+  target=$(current_target) || return 1
+  [[ $target =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+  prev=$folder/config/$target
+  has_proof_marker "$prev" || return 1
+  if [[ -d $prev/proof-services ]]; then
+    printf 'format: 1\nservices: []\n' >"$checkout/services.yml" || return 1
+  fi
+  for name in proof-services proof-sync; do
+    [[ -d $prev/$name ]] || continue
+    mkdir "$checkout/$name" || return 1
+    local files=(marker.txt)
+    if [[ $name == proof-services ]]; then
+      files+=(always.sh config.txt flaky.sh oncall.sh slow.sh tick.sh)
+    fi
+    for file in "${files[@]}"; do
+      [[ -f $prev/$name/$file && ! -L $prev/$name/$file ]] || return 1
+      cp "$prev/$name/$file" "$checkout/$name/$file" || return 1
+      printf '  - from: %s/%s\n' "$name" "$file" >>"$checkout/places.yml" || return 1
+    done
+  done
+}
+
 prepare_repo() {
   remote="$work/remote.git"
   checkout="$work/checkout"
@@ -728,13 +766,10 @@ prepare_repo() {
   "$RUBY" -rsecurerandom -e 'puts "proof-tools-marker #{SecureRandom.hex(16)}"' >"$work/proof-marker" || die "cannot write the proof marker"
   cp "$work/proof-marker" "$checkout/proof-tools/marker.txt" || die "cannot place the proof marker in the checkout"
   chmod 600 "$work/proof-marker" "$checkout/proof-tools/marker.txt" || die "cannot protect proof files"
-  cat >"$checkout/places.yml" <<'YAML' || die "cannot write places.yml"
-places:
-  - from: proof-tools/marker.txt
-YAML
+  prepare_proof_places || die "cannot preserve the retained proof declarations" 77
   chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
   g -C "$checkout" add -A || die "cannot stage the initial commit"
-  g -C "$checkout" commit -q -m "initial proof config without tools list" || die "cannot commit the initial config"
+  g -C "$checkout" commit -q -m "initial proof config without requested tools" || die "cannot commit the initial config"
   g -C "$checkout" push -q origin next || die "cannot push the initial commit"
   initial_commit=$(g -C "$checkout" rev-parse HEAD) || die "cannot read the initial commit"
   [[ $initial_commit =~ ^[0-9a-f]{40}$ ]] || die "unexpected initial commit id" 1
@@ -824,6 +859,7 @@ run_prove() {
 
 verify_launchd() {
   local p pj list x runs last_exit i=0
+  local fw_plist fw_label fw_loader fw_log fw_runs fw_last tools_seen=0 fw_seen=0
   p="$sync_plist"
   [[ -f $p && ! -L $p && $(mode_of "$p") == 644 && $(uid_of "$p") == "$owner_uid" ]] ||
     die "LaunchAgent underground.sources.plist is missing or has wrong mode"
@@ -844,13 +880,33 @@ ok = false unless args.is_a?(Array) && (0...(args.length - 1)).any? { |i| args[i
 exit(ok ? 0 : 1)
 ' "$EVERY" "$folder/bin/ug-sync" "$installed_host" || die "LaunchAgent underground.sources is not configured as expected"
 
+  if record_has_line "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
+    fw_plist=/Library/LaunchDaemons/underground.firewall.plist
+    fw_label=underground.firewall
+    fw_loader=$folder/pf-load
+    fw_log=/var/log/underground.firewall.log
+  elif record_has_line "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
+    fw_plist=/Library/LaunchDaemons/underground.firewall-production.plist
+    fw_label=underground.firewall-production
+    fw_loader=$folder/pf-load-production
+    fw_log=/var/log/underground.firewall-production.log
+  else
+    die "record has no firewall LaunchDaemon marker"
+  fi
   [[ -f $DAEMON_PLIST && ! -L $DAEMON_PLIST && $(mode_of "$DAEMON_PLIST") == 644 && $(uid_of "$DAEMON_PLIST") == 0 ]] ||
     die "LaunchDaemon $DAEMON_LABEL plist is missing or not root 644"
-  list=''
+  [[ -f $fw_plist && ! -L $fw_plist && $(mode_of "$fw_plist") == 644 && $(uid_of "$fw_plist") == 0 ]] ||
+    die "LaunchDaemon $fw_label plist is missing or not root 644"
   for x in /Library/LaunchDaemons/underground.*.plist; do
-    [[ -e $x || -L $x ]] && list="$list ${x##*/}"
+    [[ -e $x || -L $x ]] || continue
+    case ${x##*/} in
+      underground.tools.plist) tools_seen=$((tools_seen + 1)) ;;
+      "${fw_plist##*/}") fw_seen=$((fw_seen + 1)) ;;
+      *) die "unexpected root LaunchDaemon for Underground: ${x##*/}" ;;
+    esac
   done
-  [[ $list == ' underground.tools.plist' ]] || die "unexpected root LaunchDaemons for Underground:$list"
+  [[ $tools_seen == 1 && $fw_seen == 1 ]] ||
+    die "root LaunchDaemons for Underground are missing (tools $tools_seen, firewall $fw_seen)"
   pj=$(/usr/bin/plutil -convert json -o - "$DAEMON_PLIST") || die "cannot read the tools daemon plist"
   printf '%s\n' "$pj" | "$RUBY" -rjson -e '
 d = JSON.parse(STDIN.read)
@@ -862,7 +918,24 @@ ok = false unless d["StandardOutPath"] == ARGV[2] && d["StandardErrorPath"] == A
 ok = false unless env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
 exit(ok ? 0 : 1)
 ' "$folder/bin/ug-tools" "$folder" "$folder/logs/ug-tools.log" || die "LaunchDaemon $DAEMON_LABEL is not configured as expected"
+  pj=$(/usr/bin/plutil -convert json -o - "$fw_plist") || die "cannot read the firewall daemon plist"
+  printf '%s\n' "$pj" | "$RUBY" -rjson -e '
+d = JSON.parse(STDIN.read)
+args = d["ProgramArguments"]
+env = d["EnvironmentVariables"] || {}
+ok = d["Label"] == ARGV[0] && d["UserName"] == "root" && d["RunAtLoad"] == true && d["StartInterval"] == 30
+ok = false unless args.is_a?(Array) && args.length == 3 && args[0] == ARGV[1] && args[1] == "--root" && args[2] == ARGV[2]
+ok = false unless d["StandardOutPath"] == ARGV[3] && d["StandardErrorPath"] == ARGV[3]
+ok = false unless env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
+exit(ok ? 0 : 1)
+' "$fw_label" "$fw_loader" "$folder" "$fw_log" || die "LaunchDaemon $fw_label is not configured as expected"
   /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1 || die "LaunchDaemon $DAEMON_LABEL is not loaded in the system domain"
+  /bin/launchctl print "system/$fw_label" >/dev/null 2>&1 || die "LaunchDaemon $fw_label is not loaded in the system domain"
+  fw_runs=$(daemon_runs "$fw_label") || fw_runs=''
+  fw_last=$(daemon_last_exit "$fw_label") || fw_last=''
+  if [[ ! $fw_runs =~ ^[0-9]+$ || $fw_runs -lt 1 || $fw_last != 0 ]]; then
+    die "LaunchDaemon $fw_label did not run cleanly (runs ${fw_runs:-none}, last exit ${fw_last:-none})"
+  fi
   while (( i < 60 )); do
     runs=$(daemon_runs) || runs=''
     last_exit=$(daemon_last_exit) || last_exit=''
@@ -873,18 +946,20 @@ exit(ok ? 0 : 1)
   if [[ ! $runs =~ ^[0-9]+$ || $runs -lt 1 || $last_exit != 0 ]]; then
     die "LaunchDaemon $DAEMON_LABEL did not run cleanly after bootstrap (runs ${runs:-none}, last exit ${last_exit:-none}); log: $(daemon_log_tail)"
   fi
-  ok "launchd has the owner sync agent and the root tools daemon loaded and running"
+  ok "launchd has the owner sync agent and the root firewall and tools daemons loaded and running"
 }
 
 daemon_runs() {
-  local out
-  out=$(/bin/launchctl print "system/$DAEMON_LABEL" 2>/dev/null) || return 1
+  local label=${1:-} out
+  [[ -n $label ]] || label=$DAEMON_LABEL
+  out=$(/bin/launchctl print "system/$label" 2>/dev/null) || return 1
   printf '%s\n' "$out" | /usr/bin/sed -nE 's/^[[:space:]]*runs = ([0-9]+)$/\1/p' | /usr/bin/head -1
 }
 
 daemon_last_exit() {
-  local out
-  out=$(/bin/launchctl print "system/$DAEMON_LABEL" 2>/dev/null) || return 1
+  local label=${1:-} out
+  [[ -n $label ]] || label=$DAEMON_LABEL
+  out=$(/bin/launchctl print "system/$label" 2>/dev/null) || return 1
   printf '%s\n' "$out" | /usr/bin/sed -nE 's/^[[:space:]]*last exit (code|status) = ([0-9]+)$/\2/p' | /usr/bin/head -1
 }
 
@@ -915,22 +990,30 @@ verify_installed() {
     die "tools folder is not root 755"
   [[ -d $folder/logs && ! -L $folder/logs && $(mode_of "$folder/logs") == 755 && $(uid_of "$folder/logs") == 0 ]] ||
     die "tools log folder is not root 755"
-  for p in ug-tools ug-install-tool ug-link ug-log ug-secret ug-status ug-sync ug-run ug-switch ug-service; do
+  for p in ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
     [[ -f $folder/bin/$p && ! -L $folder/bin/$p && $(mode_of "$folder/bin/$p") == 555 && $(uid_of "$folder/bin/$p") == 0 ]] ||
       die "installed command $p is missing or not root 555"
   done
-  for p in tools.rb tools-service.rb install-tool.bash base.bash exit-codes sync.rb source.rb places.rb links.rb messages.rb known_hosts services.rb switch.rb guard.rb; do
+  for p in sync.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts; do
     [[ -f $folder/lib/$p && ! -L $folder/lib/$p && $(mode_of "$folder/lib/$p") == 444 && $(uid_of "$folder/lib/$p") == 0 ]] ||
       die "installed library $p is missing or not root 444"
   done
   while IFS= read -r entry; do
     [[ -n $entry ]] || continue
+    case " ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp " in
+      *" $entry "*) ;;
+      *) die "unexpected entry in installed bin: $entry" ;;
+    esac
     p="$folder/bin/$entry"
     [[ -f $p && ! -L $p && $(mode_of "$p") == 555 && $(uid_of "$p") == 0 ]] ||
       die "unexpected entry in installed bin: $entry"
   done < <(/bin/ls -A "$folder/bin" 2>/dev/null || true)
   while IFS= read -r entry; do
     [[ -n $entry ]] || continue
+    case " sync.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts " in
+      *" $entry "*) ;;
+      *) die "unexpected entry in installed lib: $entry" ;;
+    esac
     p="$folder/lib/$entry"
     [[ -f $p && ! -L $p && $(mode_of "$p") == 444 && $(uid_of "$p") == 0 ]] ||
       die "unexpected entry in installed lib: $entry"
@@ -939,6 +1022,14 @@ verify_installed() {
     [[ -f $folder/logs/ug-tools.log && ! -L $folder/logs/ug-tools.log && $(uid_of "$folder/logs/ug-tools.log") == 0 ]] ||
       die "tools log is not a root plain file"
     (( (8#$(mode_of "$folder/logs/ug-tools.log") & 8#022) == 0 )) || die "tools log is writable by group or others"
+  fi
+  if [[ -e $folder/wish/tools.json || -L $folder/wish/tools.json ]]; then
+    [[ -f $folder/wish/tools.json && ! -L $folder/wish/tools.json && $(uid_of "$folder/wish/tools.json") == "$owner_uid" && $(mode_of "$folder/wish/tools.json") == 644 ]] ||
+      die "wish file is not owner 644"
+  fi
+  if [[ -e $folder/tools/result.json || -L $folder/tools/result.json ]]; then
+    [[ -f $folder/tools/result.json && ! -L $folder/tools/result.json && $(uid_of "$folder/tools/result.json") == 0 && $(mode_of "$folder/tools/result.json") == 644 ]] ||
+      die "result.json is not root 644"
   fi
   [[ -f $installed_host && ! -L $installed_host && $(mode_of "$installed_host") == 600 && $(uid_of "$installed_host") == "$owner_uid" ]] ||
     die "installed host.yml is not owner 600"
@@ -950,7 +1041,7 @@ verify_installed() {
   record_has_line "user $account_name $account_uid" || die "record lost user line"
   record_has_kind stagegroup || die "record has no stagegroup line"
   record_has_kind stageuser || die "record has no stageuser line"
-  for entry in syncowner syncconfig syncstatus synchost syncbin synclib syncagent toolswish toolstools toolslog toolsdaemon; do
+  for entry in pfconf anchor pfloader pfdaemon syncowner syncconfig syncstatus synchost syncbin synclib syncagent toolswish toolstools toolslog toolsdaemon; do
     record_has_kind "$entry" || die "record has no $entry marker after prove"
   done
   uid=$(/usr/bin/id -u "$STAGE" 2>/dev/null) || uid=''
@@ -1339,20 +1430,24 @@ wait_result_refused() {
 }
 
 verify_result_shape() {
-  local commit=$1 want_state=$2
+  local commit=$1 want_state=$2 got_commit
   [[ -f $folder/tools/result.json && ! -L $folder/tools/result.json &&
      $(uid_of "$folder/tools/result.json") == 0 && $(mode_of "$folder/tools/result.json") == 644 ]] ||
     die "result.json is not root 644"
   if [[ $(result_get 'd["format"]') != 1 ]]; then die "result.json has no format 1"; fi
-  if [[ $(result_get 'd["commit"]') != "$commit" ]]; then die "result.json commit does not match wish"; fi
+  got_commit=$(result_get 'd["commit"]') || got_commit=''
+  [[ -n $got_commit ]] || die "result.json has no commit"
+  if [[ $got_commit != "$commit" ]]; then die "result.json commit does not match wish"; fi
+  if [[ $(result_get 'd["tools"].is_a?(Array)') != true ]]; then die "result.json has no tools list"; fi
   if [[ $(result_get 'd["state"]') != "$want_state" ]]; then die "result.json state is not $want_state"; fi
+  if [[ $want_state == refused && -z $(result_get 'd["text"]') ]]; then die "result.json has no refusal text"; fi
   if [[ ! $(result_get 'd["at"]') =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     die "result.json has no UTC timestamp"
   fi
 }
 
 verify_tool_result() {
-  local name=$1 version=$2 code=$3 text
+  local name=$1 version=$2 code=$3 text extra
   if [[ $(result_get "d['tools'].find { |t| t['name'] == '$name' }['version']") != "$version" ]]; then
     die "result.json has no $name $version entry"
   fi
@@ -1360,16 +1455,25 @@ verify_tool_result() {
     die "result.json $name exit is not $code"
   fi
   text=$(result_get "d['tools'].find { |t| t['name'] == '$name' }['text']") || text=''
-  if [[ $code == 0 && -n $text ]]; then
-    die "result.json $name success has unexpected text: [$text]"
+  if [[ $code == 0 ]]; then
+    if [[ -n $text ]]; then
+      die "result.json $name success has unexpected text: [$text]"
+    fi
+    extra=$(result_get "(d['tools'].find { |t| t['name'] == '$name' }.keys - %w[name version exit text]).empty?") || extra=''
+    if [[ $extra != true ]]; then
+      die "result.json $name success has extra fields"
+    fi
+  else
+    [[ -n $text ]] || die "result.json $name failure has no text"
   fi
 }
 
 check_no_stage_leftovers() {
   local p rows
   for p in "$folder/tools"/.stage.* "$folder/tools"/*/.new-* "$folder/tools"/*/.current.* \
-           "$folder/tools"/*/.manifest.* "$folder/tools"/.wish.* "$folder/tools"/.err.* \
-           "$folder/tools"/.*.tmp.*; do
+           "$folder/tools"/*/.manifest.* "$folder/tools"/*/.test.* "$folder/tools"/*/.restore-* \
+           "$folder/tools"/.wish.* "$folder/tools"/.err.* "$folder/tools"/.*.tmp.* \
+           "$folder/wish"/.tools.json-*; do
     if [[ -e $p || -L $p ]]; then
       die "a temporary path was left behind: $p"
     fi
@@ -1411,12 +1515,13 @@ check_tree_readonly() {
 }
 
 stage_curl_active() {
-  /bin/ps -axo uid=,comm= 2>/dev/null |
+  /bin/ps -ww -axo uid=,comm= 2>/dev/null |
     /usr/bin/awk -v u="$stage_uid" '$1 == u && $2 ~ /(^|\/)curl$/ { n++ } END { exit n ? 0 : 1 }'
 }
 
 check_download_uids() {
   local bad stage_us unpack_us dl_count
+  # Even with both working versions retained, the bad checksum case downloads an archive.
   [[ -s $work/dl-owners ]] || die "the watcher saw no active download dl folder under $folder/tools"
   bad=$(/usr/bin/awk '$2 != "_ugstage" { n++ } END { print n + 0 }' "$work/dl-owners") || bad=1
   [[ $bad == 0 ]] || die "an observed active-download dl folder was not owned by $STAGE: $(sort -u "$work/dl-owners" | tr '\n' ' ')"
@@ -1436,6 +1541,10 @@ check_download_uids() {
       exit 0
     }' "$work/dl-owners" "$work/unpack-owners" ||
     die "root-owned unpack was observed for an archive download instead of only a bin download"
+  if (( ${proof_omp_retained:-0} )) &&
+     /usr/bin/awk '$2 == "root" { n++ } END { exit n ? 0 : 1 }' "$work/unpack-owners"; then
+    die "root-owned unpack was observed while both omp releases were already retained"
+  fi
   dl_count=$(/usr/bin/wc -l <"$work/dl-owners" | /usr/bin/tr -d ' ')
   stage_us=$(/usr/bin/awk '{ s[$1] = 1 } END { print length(s) }' "$work/dl-owners")
   unpack_us=$(/usr/bin/wc -l <"$work/unpack-owners" | /usr/bin/tr -d ' ')
@@ -1443,6 +1552,11 @@ check_download_uids() {
 }
 
 start_curl_watch() {
+  proof_omp_retained=0
+  if [[ -d "$folder/tools/omp/$OMP_OLD" && ! -L "$folder/tools/omp/$OMP_OLD" &&
+        -d "$folder/tools/omp/$OMP_NEW" && ! -L "$folder/tools/omp/$OMP_NEW" ]]; then
+    proof_omp_retained=1
+  fi
   : >"$work/dl-owners" || die "cannot write the watcher dl file"
   : >"$work/unpack-owners" || die "cannot write the watcher unpack file"
   chmod 600 "$work/dl-owners" "$work/unpack-owners" || die "cannot protect the watcher files"
@@ -1484,6 +1598,12 @@ agent_omp_ok() {
 write_tools_yml() {
   local mode=$1
   case $mode in
+    empty)
+      cat >"$checkout/tools.yml" <<YAML
+format: 1
+tools: []
+YAML
+      ;;
     old)
       cat >"$checkout/tools.yml" <<YAML
 format: 1
@@ -1530,7 +1650,13 @@ tools:
     test_seconds: 30
 YAML
       ;;
-    revert)
+    revert|retry)
+      local version=$GH_SECOND sha=$GH_SECOND_SHA url=$GH_RELEASE/v$GH_SECOND/gh_${GH_SECOND}_macOS_arm64.zip
+      if [[ $mode == retry ]]; then
+        version=2.103.7-$work_token
+        sha=$ZERO_SHA
+        url=https://retry-proof.invalid/gh_${version}_macOS_arm64.zip
+      fi
       cat >"$checkout/tools.yml" <<YAML
 format: 1
 tools:
@@ -1543,10 +1669,10 @@ tools:
     test: [--version]
     test_seconds: 30
   - name: gh
-    version: "$GH_SECOND"
+    version: "$version"
     kind: zip
-    url: $GH_RELEASE/v$GH_SECOND/gh_${GH_SECOND}_macOS_arm64.zip
-    sha256: "$GH_SECOND_SHA"
+    url: $url
+    sha256: "$sha"
     program: bin/gh
     strip: 1
     test: [--version]
@@ -1646,6 +1772,9 @@ YAML
 push_tools() {
   local mode=$1 message=$2 commit
   write_tools_yml "$mode" || die "cannot write tools.yml ($mode)"
+  if [[ $mode == old || $mode == new ]]; then
+    printf 'recovery:\n  stateless: [omp, gh]\n' >>"$checkout/places.yml" || die "cannot declare disposable tool data"
+  fi
   commit=$(commit_and_push "$message") || die "cannot commit and push tools.yml ($mode)"
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
   printf '%s\n' "$commit"
@@ -1662,6 +1791,8 @@ verify_wish() {
   [[ $(wish_get 'd["tools"].find { |t| t["name"] == "omp" }["program"]') == omp ]] || die "wish omp program is not omp"
   [[ $(wish_get 'd["tools"].find { |t| t["name"] == "gh" }["program"]') == bin/gh ]] || die "wish gh program is not bin/gh"
   [[ $(wish_get 'd["tools"].find { |t| t["name"] == "gh" }["strip"]') == 1 ]] || die "wish gh strip is not 1"
+  [[ $(wish_get 'd["tools"].find { |t| t["name"] == "omp" }["state"]') == active ]] || die "wish omp state is not active"
+  [[ $(wish_get 'd["tools"].find { |t| t["name"] == "gh" }["state"]') == active ]] || die "wish gh state is not active"
 }
 
 wait_status_held() {
@@ -1708,9 +1839,7 @@ push_held_place() {
   local commit
   printf 'held proof value\n' >"$checkout/proof-tools/held.txt" || die "cannot write the held proof file"
   chmod 600 "$checkout/proof-tools/held.txt" || die "cannot protect the held proof file"
-  cat >"$checkout/places.yml" <<YAML || die "cannot write the held places.yml"
-places:
-  - from: proof-tools/marker.txt
+  cat >>"$checkout/places.yml" <<YAML || die "cannot write the held places.yml"
   - from: proof-tools/held.txt
     requires_tool: gh@$GH_FIRST
 YAML
@@ -1722,7 +1851,7 @@ YAML
 
 check_no_tools_yet() {
   local commit=$1 nac begin_n target manifest wcommit
-  step "Held proof commit without tools.yml uses a 64-hex generation and waits for gh $GH_FIRST"
+  step "Held proof commit with no requested tools uses a 64-hex generation and waits for gh $GH_FIRST"
   wait_status_held "$commit"
   [[ $(status_tool_fact omp) == "" && $(status_tool_fact gh) == "" ]] || die "tool facts exist without tools.yml"
   target=$(current_target) || die "cannot read the store current link"
@@ -1754,7 +1883,7 @@ check_no_tools_yet() {
   begin_n=$(alert_count_after begin held "$setup_alerts") || die "cannot read the local alert capture"
   [[ $begin_n == 1 ]] || die "expected one begin held alert, got $begin_n"
   check_agent_status "$commit" attention held "" ""
-  ok "no tool was requested or installed without tools.yml; the held placement was reported with one alert"
+  ok "no tool was requested or installed; the held placement was reported with one alert"
 }
 
 check_tools_installed() {
@@ -1842,8 +1971,7 @@ start_tools_flow() {
 }
 
 start_omp_session() {
-  local name=$1 version=$2 dir out
-  dir="$agent_run_base/$name"
+  local dir=$1 version=$2 out
   agent_run_dirs+=("$dir")
   agent_ssh "/bin/bash $(shq "$agent_helper") start $(shq "$dir") $(shq "$folder/tools/omp/current/omp")" >/dev/null ||
     die "could not start real omp $version RPC session as the agent"
@@ -1852,7 +1980,6 @@ start_omp_session() {
     *"/tools/omp/$version/omp"*) ;;
     *) die "running omp $version does not execute the $version binary: $out" ;;
   esac
-  printf '%s\n' "$dir"
 }
 
 check_session_old() {
@@ -1871,19 +1998,42 @@ stop_omp_session() {
   agent_ssh "/bin/bash $(shq "$agent_helper") stop $(shq "$dir")" >/dev/null 2>&1 || die "cannot stop the omp $version test session"
 }
 
+held_removal_plan() {
+  "$RUBY" -rjson -e '
+w = JSON.parse(STDIN.read).fetch("withdrawal")
+exit 1 unless w["removals"] == ["place:proof-tools/held.txt"] && w["missing"] == [] && w["dependents"] == []
+print w["plan_id"]
+'
+}
+
+approve_held_removal() {
+  local rc preview plan deadline=$((SECONDS + 30))
+  while :; do
+    rc=0
+    preview=$("$folder/bin/ug-sync" --check --json --config "$sync_config") || rc=$?
+    if (( rc == 0 )); then
+      plan=$(printf '%s' "$preview" | held_removal_plan) || die "refusing withdrawal beyond the held proof file" 77
+      [[ $plan =~ ^[0-9a-f]{64}$ ]] || die "invalid withdrawal plan id" 77
+      "$repo/core/bin/ug-setup" --config "$sync_config" --approve-withdrawal "$plan" || rc=$?
+    fi
+    (( rc == 0 )) && return 0
+    (( rc == 75 && SECONDS < deadline )) || die "held file withdrawal failed (exit $rc)" "$rc"
+    sleep 1
+  done
+}
+
 upgrade_and_revert() {
-  local c2 c3 old_session new_session
+  local c2 c3 old_session=$agent_run_base/omp-old new_session=$agent_run_base/omp-new
   step "Switch omp to $OMP_NEW and gh to $GH_SECOND while omp $OMP_OLD keeps running"
-  old_session=$(start_omp_session omp-old "$OMP_OLD")
-  cat >"$checkout/places.yml" <<'YAML' || die "cannot write the plain places.yml"
-places:
-  - from: proof-tools/marker.txt
-YAML
-  chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
+  start_omp_session "$old_session" "$OMP_OLD"
+  g -C "$checkout" show "$initial_commit:places.yml" >"$checkout/places.yml" ||
+    die "cannot restore the initial proof placements"
   /bin/rm -f "$checkout/proof-tools/held.txt" || die "cannot remove the held proof file"
   c2=$(push_tools new "switch omp to $OMP_NEW and gh to $GH_SECOND") || die "cannot push the switched tools.yml"
-  wait_result_commit "$c2" done
+  approve_held_removal
+  # A sync before approval can still show the previous withdrawal refusal.
   wait_status_ok "$c2" "$OMP_NEW" "$GH_SECOND"
+  wait_result_commit "$c2" done
   check_tools_installed "$c2" "$OMP_NEW" "$GH_SECOND"
   check_session_old omp-old "$OMP_OLD" "$old_session"
   agent_omp_ok "$OMP_NEW" || die "new omp invocation does not report $OMP_NEW"
@@ -1895,7 +2045,7 @@ YAML
   ok "new invocations use omp $OMP_NEW and gh $GH_SECOND; the running omp $OMP_OLD session kept its old binary"
 
   step "Revert omp to $OMP_OLD with an unreachable URL: the stored copy is used without a download"
-  new_session=$(start_omp_session omp-new "$OMP_NEW")
+  start_omp_session "$new_session" "$OMP_NEW"
   c3=$(push_tools revert "revert omp to $OMP_OLD without a download") || die "cannot push the reverted tools.yml"
   wait_result_commit "$c3" done
   wait_status_ok "$c3" "$OMP_OLD" "$GH_SECOND"
@@ -1908,6 +2058,142 @@ YAML
   stop_omp_session "$new_session" "$OMP_NEW"
   good_commit=$c3
   ok "revert is back to omp $OMP_OLD without a download; the running omp $OMP_NEW session kept its binary"
+}
+
+retry_gh_field() {
+  local field=$1
+  result_get "d['tools'].find { |t| t['name'] == 'gh' }['$field']"
+}
+
+wait_retry_attempts() {
+  local version=$1 want=$2 deadline=$((SECONDS + 600)) count=0
+  while :; do
+    count=$(/usr/bin/grep -Fc "ug-tools: gh $version exit 69" "$folder/logs/ug-tools.log" 2>/dev/null) || count=0
+    if (( count >= want )); then
+      printf '%s\n' "$count"
+      return 0
+    fi
+    (( SECONDS < deadline )) || return 1
+    sleep 2
+  done
+}
+
+verify_retry_attempts() {
+  local first=$1 second=$2 commit=$3 version=$4 ompv=$5 oldgh=$6
+  "$RUBY" -rjson -rtime - "$first" "$second" "$commit" "$version" "$ompv" "$oldgh" <<'RUBY' || return 1
+def bad(message)
+  warn "retry evidence: #{message}"
+  exit 1
+end
+
+def parse_doc(text, label)
+  doc = begin
+    JSON.parse(text)
+  rescue JSON::ParserError
+    nil
+  end
+  bad("#{label} is not valid JSON") unless doc.is_a?(Hash)
+  doc
+end
+
+def parse_fields(text, label, commit, version, ompv, oldgh)
+  doc = parse_doc(text, label)
+  bad("#{label} format is not 1") unless doc['format'] == 1
+  bad("#{label} commit does not match") unless doc['commit'] == commit
+  bad("#{label} state is not done") unless doc['state'] == 'done'
+  at = doc['at']
+  bad("#{label} has no UTC time") unless at.is_a?(String) && at =~ /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/
+  time = begin
+    Time.utc(*at.scan(/\d+/).map(&:to_i))
+  rescue ArgumentError
+    nil
+  end
+  bad("#{label} has an invalid UTC time") unless time && time.strftime('%Y-%m-%dT%H:%M:%SZ') == at
+  tools = doc['tools']
+  bad("#{label} tools is not a list") unless tools.is_a?(Array)
+  omp = tools.find { |t| t.is_a?(Hash) && t['name'] == 'omp' }
+  bad("#{label} has no successful omp entry") unless omp && omp['version'] == ompv && omp['exit'] == 0
+  gh = tools.find { |t| t.is_a?(Hash) && t['name'] == 'gh' }
+  bad("#{label} has no gh entry") unless gh && gh['version'] == version
+  bad("#{label} exit is not 69") unless gh['exit'] == 69
+  bad("#{label} stage is not download") unless gh['stage'] == 'download'
+  bad("#{label} error is not download-unreachable") unless gh['error'] == 'download-unreachable'
+  bad("#{label} retry is not after-300s") unless gh['retry'] == 'after-300s'
+  bad("#{label} active_version is not #{oldgh}") unless gh['active_version'] == oldgh
+  request = gh['request']
+  bad("#{label} request is not 64 lowercase hex digits") unless request.is_a?(String) && request =~ /\A[0-9a-f]{64}\z/
+  text_value = gh['text']
+  bad("#{label} text does not name the failed download and kept version") unless text_value.is_a?(String) &&
+    text_value.include?('download failed') && text_value.include?('version in use stays')
+  [at, time.to_i, gh['failed_at'], gh['requested_at'], request, text_value]
+end
+
+first_text, second_text, commit, version, ompv, oldgh = ARGV
+first = parse_fields(first_text, 'attempt 1', commit, version, ompv, oldgh)
+second = parse_fields(second_text, 'attempt 2', commit, version, ompv, oldgh)
+bad('attempt 1 failed_at does not match its time') unless first[2] == first[0]
+bad('attempt 1 requested_at does not match its time') unless first[3] == first[0]
+bad('attempt 2 changed failed_at') unless second[2] == first[2]
+bad('attempt 2 changed requested_at') unless second[3] == first[3]
+bad('attempt 2 changed request') unless second[4] == first[4]
+bad('attempt 2 changed the failure text') unless second[5] == first[5]
+bad('attempt 2 happened at or before attempt 1') unless second[1] > first[1]
+bad('the tool retried before 300 seconds') if second[1] - first[1] < 300
+bad('the retry happened after the 15 minute alert') if second[1] - first[1] >= 900
+puts "attempt 2 after #{second[1] - first[1]} seconds on the same request"
+RUBY
+}
+
+automatic_retry_case() {
+  local version=2.103.7-$work_token mark commit first_result second_result restore attempts base
+  step "Unavailable .invalid URL for gh $version: exit 69, automatic retry after 300s, old gh $GH_SECOND stays, no alert before 15 minutes"
+  [[ ! -e $folder/tools/gh/$version && ! -L $folder/tools/gh/$version ]] || die "retry proof version gh $version is already stored"
+  mark=$(capture_lines) || die "cannot read the local alert capture"
+  commit=$(push_tools retry "request gh $version from an unavailable .invalid url") || die "cannot push retry proof tools.yml"
+  wait_result_commit "$commit" done
+  verify_result_shape "$commit" done
+  verify_tool_result omp "$OMP_OLD" 0
+  [[ $(retry_gh_field exit) == 69 ]] || die "retry proof gh exit is not 69"
+  [[ $(retry_gh_field stage) == download ]] || die "retry proof stage is not download"
+  [[ $(retry_gh_field error) == download-unreachable ]] || die "retry proof error is not download-unreachable"
+  [[ $(retry_gh_field retry) == after-300s ]] || die "retry proof retry is not after-300s"
+  [[ $(retry_gh_field active_version) == "$GH_SECOND" ]] || die "retry proof active version is not gh $GH_SECOND"
+  first_result=$(<"$folder/tools/result.json") || die "cannot read the first retry result"
+  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "retry proof moved gh current"
+  [[ ! -e $folder/tools/gh/$version && ! -L $folder/tools/gh/$version ]] || die "retry proof stored gh $version"
+  wait_status_ok "$commit" "$OMP_OLD" ""
+  assert_status "$commit" ok ""
+  [[ $(capture_lines) == "$mark" ]] || die "retry proof raised an alert before the retry"
+  ok "gh $version failed with exit 69 (download/download-unreachable/after-300s); gh $GH_SECOND stayed current with no alert"
+
+  attempts=$(wait_retry_attempts "$version" 2) || die "timed out waiting for the automatic retry of gh $version after 300s" 124
+  [[ $attempts == 2 ]] || die "gh $version logged $attempts attempts, expected 2"
+  second_result=$(<"$folder/tools/result.json") || die "cannot read the second retry result"
+  verify_retry_attempts "$first_result" "$second_result" "$commit" "$version" "$OMP_OLD" "$GH_SECOND" ||
+    die "automatic retry evidence check failed"
+  [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "automatic retry moved gh current"
+  [[ ! -e $folder/tools/gh/$version && ! -L $folder/tools/gh/$version ]] || die "automatic retry stored gh $version"
+  agent_omp_ok "$OMP_OLD" || die "automatic retry broke omp $OMP_OLD"
+  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "automatic retry changed gh from $GH_SECOND" ;; esac
+  base=$(log_last_run) || base=0
+  wait_for_runs "$base" 1
+  wait_status_ok "$commit" "$OMP_OLD" ""
+  assert_status "$commit" ok ""
+  [[ $(capture_lines) == "$mark" ]] || die "retry proof raised an alert before 15 minutes"
+  check_no_stage_leftovers
+  ok "gh $version retried on the same request after 300s; gh $GH_SECOND stayed usable and no alert appeared before 15 minutes"
+
+  restore=$(push_tools recover "restore original tools after automatic retry proof") || die "cannot push restored tools.yml"
+  wait_result_commit "$restore" done
+  wait_status_ok "$restore" "$OMP_OLD" "$GH_SECOND"
+  check_tools_installed "$restore" "$OMP_OLD" "$GH_SECOND"
+  assert_status "$restore" ok ""
+  check_agent_status "$restore" ok "" "$OMP_OLD" "$GH_SECOND"
+  agent_omp_ok "$OMP_OLD" || die "restored omp $OMP_OLD is not usable"
+  case $(agent_tool_version gh) in *"$GH_SECOND"*) ;; *) die "restored gh $GH_SECOND is not usable" ;; esac
+  [[ $(capture_lines) == "$mark" ]] || die "retry proof raised an alert before restore"
+  good_commit=$restore
+  ok "original gh $GH_SECOND restored via push at $(short "$restore"); status ok and no alert before 15 minutes"
 }
 
 recover_case() {
@@ -1968,6 +2254,15 @@ invalid_tools_list() {
   ok "invalid tools.yml recovered at $(short "$recover_commit"); one end alert and status ok"
 }
 
+verify_permanent_failure() {
+  "$RUBY" -rjson -e '
+row = JSON.parse(File.read(ARGV[0])).fetch("tools").find { |t| t["name"] == "gh" }
+exit 1 unless row && row.values_at("stage", "error", "retry", "active_version") == [ARGV[1], ARGV[2], "none", ARGV[3]]
+exit 1 unless row["action"].is_a?(String) && !row["action"].empty?
+' "$folder/tools/result.json" "$1" "$2" "$GH_SECOND" ||
+    die "wrong failure stage, error, retry, action or active version for gh ($1/$2)"
+}
+
 bad_checksum_case() {
   local mark commit want_exit begin_n
   step "Wrong checksum for gh 2.103.4: current gh $GH_SECOND stays, one alert, recovery"
@@ -1977,6 +2272,7 @@ bad_checksum_case() {
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
   verify_tool_result gh "2.103.4" 77
+  verify_permanent_failure verify sha256-mismatch
   actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
   case $actual_text in *"sha256 mismatch"*) ;; *) die "wrong checksum result text is [$actual_text]" ;; esac
   [[ ! -e $folder/tools/gh/2.103.4 && ! -L $folder/tools/gh/2.103.4 ]] || die "wrong checksum left a 2.103.4 version"
@@ -2006,6 +2302,7 @@ bad_start_case() {
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
   verify_tool_result gh "2.103.5" 1
+  verify_permanent_failure start start-test-failed
   actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
   case $actual_text in *"start test"*) ;; *) die "bad start result text is [$actual_text]" ;; esac
   [[ ! -e $folder/tools/gh/2.103.5 && ! -L $folder/tools/gh/2.103.5 ]] || die "bad start left a 2.103.5 version"
@@ -2028,10 +2325,10 @@ missing_release_case() {
   wait_result_commit "$commit" done
   verify_result_shape "$commit" done
   verify_tool_result omp "$OMP_OLD" 0
-  actual_exit=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['exit']") || actual_exit=''
-  [[ $actual_exit == 1 ]] || die "missing release gh exit is [$actual_exit], expected 1"
+  verify_tool_result gh "2.103.6" 1
+  verify_permanent_failure download download-not-found
   actual_text=$(result_get "d['tools'].find { |t| t['name'] == 'gh' }['text']") || actual_text=''
-  case $actual_text in *"404"*|*"download failed"*) ;; *) die "missing release text is [$actual_text]" ;; esac
+  case $actual_text in *"404"*) ;; *) die "missing release text is [$actual_text]" ;; esac
   [[ $(readlink "$folder/tools/gh/current") == "$GH_SECOND" ]] || die "missing release moved gh current"
   wait_status_problem "$commit" "tool-failed:gh"
   begin_n=$(alert_count_after begin tool-failed:gh "$mark") || die "cannot read the local alert capture"
@@ -2182,6 +2479,7 @@ root_protection_checks() {
       "$folder/tools/.install.lock" "$folder/tools/.tools.lock" "$folder/tools/.tools-state.json" \
       "$folder/tools/omp/$OMP_OLD/omp" "$folder/tools/omp/.manifest-$OMP_OLD" \
       "$folder/tools/gh/$GH_SECOND/bin/gh" "$folder/tools/gh/.manifest-$GH_SECOND" \
+      "$folder/tools/omp/.test-$OMP_OLD" "$folder/tools/gh/.test-$GH_SECOND" \
       "$folder/bin/ug-tools" "$folder/bin/ug-install-tool" "$folder/bin/ug-sync" \
       "$folder/lib/tools.rb" "$folder/lib/tools-service.rb" "$folder/lib/install-tool.bash" \
       "$folder/lib/base.bash" "$folder/lib/sync.rb" "$folder/lib/known_hosts" \
@@ -2209,6 +2507,8 @@ root_protection_checks() {
   attack "write the tools state" "/usr/bin/printf x >> $(shq "$folder/tools/.tools-state.json")"
   attack "change mode of the tools state" "/bin/chmod 777 $(shq "$folder/tools/.tools-state.json")"
   attack "write installed omp" "/usr/bin/printf x >> $(shq "$folder/tools/omp/$OMP_OLD/omp")"
+  attack "write stored omp start test" "/usr/bin/printf x >> $(shq "$folder/tools/omp/.test-$OMP_OLD")"
+  attack "write stored gh start test" "/usr/bin/printf x >> $(shq "$folder/tools/gh/.test-$GH_SECOND")"
   attack "change mode of installed omp" "/bin/chmod 777 $(shq "$folder/tools/omp/$OMP_OLD/omp")"
   attack "replace installed omp" "/bin/mv -f $(shq "$agent_run_base/evil") $(shq "$folder/tools/omp/$OMP_OLD/omp")"
   attack "delete installed omp" "/bin/rm -f $(shq "$folder/tools/omp/$OMP_OLD/omp")"
@@ -2272,10 +2572,12 @@ root_protection_checks() {
     die "$STAGE is in the admin group"
   fi
   check_no_stage_leftovers
-  local login_rc=0
-  "$SSH" -F /dev/null -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
-    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$STAGE@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || login_rc=$?
-  [[ $login_rc != 0 ]] || die "$STAGE logged in over SSH"
+  local login_rc=0 login_error
+  login_error=$(LC_ALL=C "$SSH" -F /dev/null -i "$ssh_key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+    -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+    -o HostKeyAlgorithms=ssh-ed25519 "$STAGE@127.0.0.1" /usr/bin/true 2>&1) || login_rc=$?
+  [[ $login_rc == 255 && $login_error == *"Permission denied"* ]] ||
+    die "SSH did not confirm a login refusal for $STAGE (exit $login_rc)"
   # A closed /var/empty and read-only root files remain closed to _ugstage by mode.
   for p in "$folder" "$folder/bin" "$folder/lib" "$folder/tools" "$folder/logs" "$folder/owner"; do
     [[ -d $p && ! -L $p ]] || die "protected folder missing: $p"
@@ -2437,6 +2739,7 @@ main() {
   bad_checksum_case
   bad_start_case
   missing_release_case
+  automatic_retry_case
   tampered_wish_tests
   root_protection_checks
   if [[ -n ${watcher_pid:-} ]]; then
@@ -2447,6 +2750,9 @@ main() {
   check_download_uids
   remove_runtime
   final_checks
+  cleanup_agent_runs
+  ssh_close
+  safe_remove_work || die "could not remove the proof work folder" 1
   printf '\nPASS\n'
 }
 

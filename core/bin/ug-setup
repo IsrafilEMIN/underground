@@ -10,8 +10,77 @@ files=$(/usr/bin/find "$src" -print) || tree_bad 'find failed'
 while IFS= read -r p; do [[ ! -L $p ]] || tree_bad "$p is a symlink"; meta=$(/usr/bin/stat -f '%u %p' -- "$p" 2>/dev/null) || tree_bad "cannot stat $p"; u=${meta%% *}; m=${meta#* }; bits=$((8#$m & 07777)); [[ $u == "$me" || $u == 0 ]] || tree_bad "$p is owned by $u, not $me or root"; (( (bits & 022) == 0 )) || tree_bad "$p is writable by group or others"; done <<<"$files"
 ug_core_src=$src
 for f in base config account ssh firewall walls plan live root tools-setup sync-setup; do source "$src/lib/$f.bash" || exit 70; done
-usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove] | ug-setup help exits'; }
-config=''; check=0; remove=0; prove=0; remove_sync=0
+ug_root_prefix=''; ug_trusted_owner=root
+usage() { ug_stop ug-setup usage 'usage: ug-setup --config <path> [--check|--remove|--remove-sync|--prove|--repair-firewall-loader|--approve-withdrawal <plan-id>|--approve-source <plan-id>] | ug-setup help exits'; }
+setup_preview_error() {
+  local json=$1 rc=$2 out text action what
+  out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson -e '
+begin
+  doc = JSON.parse(ENV.fetch("UG_PREVIEW"))
+  e = doc.fetch("error", doc)
+  raise unless e.is_a?(Hash)
+  text = e["text"]
+  action = e["do"]
+  raise unless text.is_a?(String) && !text.empty? && action.is_a?(String) && !action.empty?
+  puts "#{text}\t#{action}"
+rescue StandardError
+  puts "the source preview failed\tcheck the settings and try again"
+end' 2>/dev/null) || out=$'the source preview failed\tcheck the settings and try again'
+  text=${out%%$'\t'*}; action=${out#*$'\t'}
+  case $rc in
+    1) what=$ug_what_failed ;;
+    2) what=$ug_what_refused ;;
+    64) what=$ug_what_usage ;;
+    69) what=$ug_what_unreachable ;;
+    70) what=$ug_what_crashed ;;
+    75) what=$ug_what_busy ;;
+    76) what=$ug_what_open ;;
+    77) what=$ug_what_unsafe ;;
+    78) what=$ug_what_settings ;;
+    124) what=$ug_what_timeout ;;
+    130) what=$ug_what_interrupted ;;
+    143) what=$ug_what_stopped ;;
+    *) what=$ug_what_settings ;;
+  esac
+  printf 'ug-setup: %s: %s; %s\n' "$what" "$text" "$action" >&2
+}
+setup_preview_print() {
+  local json=$1 cfg=$2 out
+  out=$(UG_PREVIEW="$json" /usr/bin/ruby -rjson - "$cfg" <<'RUBY' 2>/dev/null
+config_path = ARGV.fetch(0)
+data = JSON.parse(ENV.fetch('UG_PREVIEW'))
+binding = data['source_binding']
+raise 'invalid preview' unless binding.is_a?(Hash)
+mode = binding['mode'].to_s
+status = binding['status'].to_s
+branch = binding['branch']
+remote = binding['remote']
+commit = (binding['commit'] || data['commit']).to_s
+placed = data['placed']
+placed_count = placed.is_a?(Array) ? placed.length : 0
+held = data['held']
+held_count = held.is_a?(Array) ? held.length : 0
+lines = []
+lines << 'source binding preview:'
+lines << '  mode: ' + mode
+lines << '  branch: ' + branch.to_s if branch.is_a?(String) && !branch.empty?
+lines << '  remote: ' + remote.to_s if mode == 'local-git' && remote.is_a?(String) && !remote.empty?
+lines << '  commit: ' + commit
+lines << '  placed: ' + placed_count.to_s
+lines << '  held: ' + held_count.to_s
+lines << '  root declarations: valid'
+lines << '  status: ' + status
+if status == 'approval-required' || status == 'changed'
+  plan = binding['plan_id'].to_s
+  lines << '  plan id: ' + plan
+  lines << '  approve: ug-setup --config ' + config_path + ' --approve-source ' + plan
+end
+puts lines
+RUBY
+) || return 70
+  printf '%s\n' "$out"
+}
+config=''; check=0; remove=0; prove=0; remove_sync=0; repair_loader=0; approve=''; approve_set=0; approve_source=''; approve_source_set=0; approve_source_doc=''; approve_source_plan=''; ug_sync_check_mode=0
 while (($#)); do
   case $1 in
     --config) (($# >= 2)) || usage; [[ -z $config ]] || usage; config=$2; shift 2 ;;
@@ -20,24 +89,129 @@ while (($#)); do
     --remove) (( remove == 0 )) || usage; remove=1; shift ;;
     --remove-sync) (( remove_sync == 0 )) || usage; remove_sync=1; shift ;;
     --prove) (( prove == 0 )) || usage; prove=1; shift ;;
+    --repair-firewall-loader) (( repair_loader == 0 )) || usage; repair_loader=1; shift ;;
+    --approve-withdrawal) (($# >= 2)) || usage; (( approve_set == 0 )) || usage; approve=$2; approve_set=1; shift 2 ;;
+    --approve-withdrawal=*) (( approve_set == 0 )) || usage; approve=${1#*=}; approve_set=1; shift ;;
+    --approve-source) (($# >= 2)) || usage; (( approve_source_set == 0 )) || usage; approve_source=$2; approve_source_set=1; shift 2 ;;
+    --approve-source=*) (( approve_source_set == 0 )) || usage; approve_source=${1#*=}; approve_source_set=1; shift ;;
     help) [[ ${2:-} == exits && $# == 2 ]] && { ug_codes; exit 0; }; usage ;;
     *) usage ;;
   esac
 done
-(( check + remove + prove + remove_sync <= 1 )) || usage
+(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
+(( approve_set == 0 )) || (( check + remove + prove + remove_sync + repair_loader == 0 )) || usage
+(( approve_source_set == 0 )) || (( check + remove + remove_sync + repair_loader == 0 && approve_set == 0 )) || usage
 [[ -n $config ]] || ug_stop ug-setup settings 'missing --config <path>'
 [[ $(uname -s) == Darwin ]] || ug_stop ug-setup refused "this is $(uname -s), not macOS"
 [[ $(id -u) != 0 ]] || ug_stop ug-setup refused 'run as the owner, not root'
 if ! ug_config_load "$config"; then
   case $ug_config_rc in 78) ug_stop ug-setup settings "$ug_config_error" ;; 2) ug_stop ug-setup refused "$ug_config_error" ;; *) ug_stop ug-setup crashed "$ug_config_error" ;; esac
 fi
+if (( repair_loader )); then
+  (( ${cfg_sync:-0} == 0 )) || ug_stop ug-setup refused 'repair-firewall-loader needs an account-only config without source'
+fi
+if (( approve_source_set )); then
+  [[ -n $approve_source && $approve_source =~ ^[0-9a-f]{64}$ ]] || ug_stop ug-setup settings 'source binding plan id is not valid'
+  (( ${cfg_sync:-0} )) || ug_stop ug-setup refused 'nothing connected to approve; add source to host.yml'
+fi
+if (( approve_set )); then
+  [[ -n $approve && $approve =~ ^[0-9a-f]{64}$ ]] || ug_stop ug-setup settings 'withdrawal plan id is not valid'
+  (( ${cfg_sync:-0} )) || ug_stop ug-setup refused 'nothing connected to withdraw; add source to host.yml'
+  sync_bin=$cfg_folder/bin/ug-sync
+  [[ -x $sync_bin ]] || ug_stop ug-setup refused 'sync is not installed; run ug-setup once without --approve-withdrawal'
+  preview=''; rc=0
+  preview=$("$sync_bin" --check --json --config "$config" 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then
+    setup_preview_error "$preview" "$rc"
+    exit "$rc"
+  fi
+  msg=''
+  msg=$(UG_PREVIEW="$preview" /usr/bin/ruby -I "$src/lib" -rplaces -rjson - "$cfg_folder/owner" "$approve" <<'RUBY'
+data, plan = ARGV
+raw = ENV.fetch('UG_PREVIEW', '')
+if raw.strip.empty?
+  warn "ug-setup: the withdrawal preview was empty; check the installation"
+  exit 70
+end
+begin
+  UG::Places.approve_withdrawal(data, raw, plan)
+  puts "withdrawal approved: #{plan}"
+rescue UG::Error => e
+  warn "ug-setup: #{e.message}; #{e.action}"
+  exit e.code
+rescue JSON::ParserError
+  warn "ug-setup: withdrawal not approved; record explicit owner withdrawal"
+  exit 78
+end
+RUBY
+) || { rc=$?; [[ -z $msg ]] || printf '%s\n' "$msg" >&2; exit "$rc"; }
+  printf '%s\n' "$msg"
+  exit 0
+fi
+if (( approve_source_set )); then
+  owner_dir=$(ug_sync_owner_dir_path)
+  preview=''; rc=0
+  preview=$(ug_sync_source_preview_json "$config" "$owner_dir") || rc=$?
+  if (( rc != 0 )); then
+    setup_preview_error "$preview" "$rc"
+    exit "$rc"
+  fi
+  approved=''; rc=0
+  approved=$(printf '%s' "$preview" | UG_PLAN="$approve_source" /usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rjson -e '
+raw = STDIN.read
+plan = ENV.fetch("UG_PLAN")
+begin
+  doc = UG::Source.approved_binding_doc(raw, plan)
+  puts doc.is_a?(String) ? doc : JSON.generate(doc)
+rescue UG::Error => e
+  warn "ug-setup: #{e.message}; #{e.action}"
+  exit e.code
+rescue StandardError
+  warn "ug-setup: source binding not approved; run ug-setup --check, then approve the source binding with ug-setup --approve-source " + plan
+  exit 78
+end
+') || rc=$?
+  (( rc == 0 )) || exit "$rc"
+  if [[ -e $owner_dir || -L $owner_dir ]]; then
+    ug_sync_owner_dir_safe || ug_stop ug-setup unsafe 'the owner data folder is missing or unsafe'
+    rc=0
+    printf '%s' "$preview" | UG_PLAN="$approve_source" /usr/bin/ruby -I "$ug_core_src/lib" -rsync -rsource -rjson -e '
+raw = STDIN.read
+plan = ENV.fetch("UG_PLAN")
+begin
+  UG::Source.approve_binding(ARGV.fetch(0), raw, plan)
+rescue UG::Error => e
+  warn "ug-setup: #{e.message}; #{e.action}"
+  exit e.code
+rescue StandardError
+  warn "ug-setup: source binding not approved; run ug-setup --check, then approve the source binding with ug-setup --approve-source " + plan
+  exit 78
+end
+' "$owner_dir" || rc=$?
+    (( rc == 0 )) || exit "$rc"
+    printf 'source binding approved: %s\n' "$approve_source"
+    exit 0
+  fi
+  approve_source_doc=$approved
+  approve_source_plan=$approve_source
+fi
 if (( check )); then
   ug_root_prefix=''; ug_trusted_owner=root
+  ug_sync_check_mode=1
   ug_plan_build; ug_plan_print
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
+  if (( ${cfg_sync:-0} )) && [[ ${cfg_source:-} == /* ]]; then
+    preview=''; rc=0
+    preview=$(ug_sync_source_preview_json "$config" "$(ug_sync_owner_dir_path)") || rc=$?
+    if (( rc != 0 )); then
+      setup_preview_error "$preview" "$rc"
+      exit "$rc"
+    fi
+    setup_preview_print "$preview" "$config" || { rc=$?; setup_preview_error "$preview" "$rc"; exit "$rc"; }
+  fi
   printf 'check: no refusal visible without root; nothing was changed\n'; exit 0
 fi
-if (( remove == 0 && remove_sync == 0 )); then
+if (( remove == 0 && remove_sync == 0 && repair_loader == 0 )); then
   ug_root_prefix=''; ug_trusted_owner=root
   ug_plan_build; ug_plan_print
   if ((${#ug_plan_refusals[@]})); then ug_plan_print_refusals; exit "$(ug_plan_code)"; fi
@@ -63,11 +237,15 @@ if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
 printf '%s\n' "${cfg_key_lines[@]}" >"$stage/keys" || ug_stop ug-setup crashed 'cannot write the staging keys'
 if (( ${cfg_sync:-0} )); then
   printf '%s\n' "$cfg_sync_json" >"$stage/host.json" || ug_stop ug-setup crashed 'cannot write the staging sync settings'
+  if [[ -n $approve_source_doc ]]; then
+    printf '%s\n' "$approve_source_doc" >"$stage/source-binding.json" || ug_stop ug-setup crashed 'cannot write the staging source binding'
+    chmod 600 "$stage/source-binding.json" || ug_stop ug-setup crashed 'cannot protect the staging source binding'
+  fi
   chmod 600 "$stage/values" "$stage/keys" "$stage/host.json"
 else
   chmod 600 "$stage/values" "$stage/keys"
 fi
-mode=install; (( remove )) && mode=remove; (( prove )) && mode=prove; (( remove_sync )) && mode=remove-sync
+mode=install; (( remove )) && mode=remove; (( prove )) && mode=prove; (( remove_sync )) && mode=remove-sync; (( repair_loader )) && mode=repair-firewall-loader
 bootstrap=$(cat <<'BOOT'
 set -eu
 umask 077

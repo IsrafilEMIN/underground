@@ -37,12 +37,12 @@ cj_recv_run() {
 }
 
 cj_receiver_walls_env() {
-  export SV_AGENT_UID=4242 SV_NO_LIVE=1
+  export SV_AGENT_UID=4242 SV_NO_LIVE=1 SV_RECEIVER=1
   unset SV_FAKE_UID SV_OWNER_UID SV_OWNER_PW_HOME SV_LIVE_HOME
 }
 
 cj_receiver_walls_done() {
-  unset SV_AGENT_UID SV_NO_LIVE SV_FAKE_UID SV_OWNER_UID SV_OWNER_PW_HOME SV_LIVE_HOME
+  unset SV_AGENT_UID SV_NO_LIVE SV_FAKE_UID SV_OWNER_UID SV_OWNER_PW_HOME SV_LIVE_HOME SV_RECEIVER
 }
 
 cj_receiver_fixture() {

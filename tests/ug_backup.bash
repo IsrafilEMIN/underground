@@ -227,7 +227,8 @@ t_4_27() {
   ub_run
   assert_eq 0 "$ub_rc" "the run saves both parts ($ub_err)"
   printf 'changed later\n' >"$UB_CARLY/memory/2026-01-02.md"
-  restore=$(sed -n '/^```bash$/,/^```$/{/^```/!p;}' "$UG_REPO_ROOT/docs/backup.md")
+  restore=$(awk '/^```bash$/ { inside=1; next } inside && /^```$/ { exit } inside' "$UG_REPO_ROOT/docs/backup.md")
+  [[ -n $restore ]] || fail 'the Carly restore example is missing from docs/backup.md'
   HOME=$UB_HOME /bin/bash -c "$restore" >"$UG_TMPDIR/restore.out" 2>&1 || fail "the restore command in docs/backup.md fails: $(cat "$UG_TMPDIR/restore.out")"
   diff -r "$UG_TMPDIR/original" "$UB_HOME/carly-restored" >"$UG_TMPDIR/diff" || fail "the restored files differ: $(cat "$UG_TMPDIR/diff")"
   assert_eq 'agent home bytes' "$(ub_restic dump --tag ug-agent latest /ug-agent-home.tar)" 'the agent home comes back too'

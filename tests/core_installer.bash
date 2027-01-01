@@ -29,6 +29,7 @@ name=
 while [ \$# -gt 0 ]; do
   case \$1 in
     --name) name=\$2; shift 2 ;;
+    --stage-only) shift ;;
     *) shift 2 ;;
   esac
 done
@@ -36,6 +37,9 @@ if [ -f '$IN47_TOOLS/result.json' ]; then
   cp '$IN47_TOOLS/result.json' '$IN47_T/result-at-'"\$name" 2>/dev/null || true
 fi
 code=0
+if [ -f '$IN47_T/detail.'\$name ]; then
+  cat '$IN47_T/detail.'\$name >&2
+fi
 if [ -f '$IN47_T/reply.'\$name ]; then
   IFS= read -r code <'$IN47_T/reply.'\$name
   text=\$(sed -n 2p '$IN47_T/reply.'\$name)
@@ -76,6 +80,18 @@ in47_tools_raw() {
   in47_err=$(<"$IN47_T/err")
 }
 
+in47_status_record() {
+  IN47_STATUS_OUT=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$IN47_STATUS_CONFIG" "$IN47_STATUS_DATA" "$IN47_STATUS_PUB" <<'RUBY'
+require 'json'
+core, cfg_path, data, pub = ARGV
+require File.join(core, 'lib', 'messages')
+cfg = UG.config(cfg_path)
+status = UG::Messages.new(cfg, data, pub).record(commit: nil, result: nil, error: nil)
+puts JSON.generate(status)
+RUBY
+  ) || fail 'messages record failed'
+  printf '%s' "$IN47_STATUS_OUT" >"$IN47_STATUS_JSON" || fail 'cannot write status json'
+}
 in47_result() { /usr/bin/jq -r "$1" "$IN47_TOOLS/result.json" 2>/dev/null; }
 
 in47_calls() {
@@ -139,6 +155,24 @@ shift 4
 if [ "\$1" = /bin/kill ]; then exit 0; fi
 exec "\$@"
 EOF
+  cat >"$IN47_STUBS/sandbox-exec" <<EOF
+#!/bin/sh
+printf 'sandbox-exec %s\n' "\$*" >>'$IN47_FS/net.log'
+if [ -x /usr/bin/sandbox-exec ] && [ "\$0" != /usr/bin/sandbox-exec ]; then
+  exec /usr/bin/sandbox-exec "\$@"
+fi
+if [ "\$1" = -p ]; then shift 2; fi
+exec "\$@"
+EOF
+  cat >"$IN47_STUBS/unshare" <<EOF
+#!/bin/sh
+printf 'unshare %s\n' "\$*" >>'$IN47_FS/net.log'
+if [ -x /usr/bin/unshare ] && [ "\$0" != /usr/bin/unshare ]; then
+  exec /usr/bin/unshare "\$@"
+fi
+if [ "\$1" = -n ] && [ "\$2" = -- ]; then shift 2; elif [ "\$1" = -n ]; then shift; fi
+exec "\$@"
+EOF
   cat >"$IN47_STUBS/curl" <<EOF
 #!/bin/sh
 printf '%s\n' "\$*" >>'$IN47_FS/curl.log'
@@ -172,11 +206,13 @@ case "\$*" in
 esac
 EOF
   chmod 755 "$IN47_STUBS/chown" "$IN47_STUBS/sudo" \
-    "$IN47_STUBS/curl" "$IN47_STUBS/rootbin/id" || fail 'cannot make installer stubs executable'
+    "$IN47_STUBS/curl" "$IN47_STUBS/sandbox-exec" "$IN47_STUBS/unshare" \
+    "$IN47_STUBS/rootbin/id" || fail 'cannot make installer stubs executable'
   : >"$IN47_FS/chown.log"
   : >"$IN47_FS/sudo.log"
   printf '0 1 0 /sbin/launchd\n' >"$IN47_FS/processes"
   : >"$IN47_FS/curl.log"
+  : >"$IN47_FS/net.log"
 }
 
 in47_install() {
@@ -258,6 +294,32 @@ in47_bin_payload() {
 }
 
 in47_sha() { _ug_sha256 <"$1"; }
+
+t_70_2() {
+  in47_daemon_fixture
+  local commit=1111111111111111111111111111111111111111
+  in47_write_wish "$commit"
+  IN47_NOW=1000000
+  in47_reply demo 69 'try later'
+  mkdir "$IN47_TOOLS/result.json" || fail 'cannot block result publication'
+  in47_tools_run
+  assert_eq 1 "$in47_rc" 'failed publication must be visible'
+  assert_contains 'cannot publish tool result' "$in47_err" 'the error names the interrupted step'
+  assert_eq 1 "$(in47_calls)" 'installer attempted once'
+  mv "$IN47_TOOLS/result.json" "$IN47_TOOLS/blocked" || fail 'cannot unblock publication'
+  printf '%s\n' '{"state":"done","tools":[]}' >"$IN47_TOOLS/result.json"
+  in47_reply demo 0
+  IN47_NOW=1000299
+  in47_tools_run
+  assert_eq 0 "$in47_rc" 'restart repairs the stale result'
+  assert_eq 1 "$(in47_calls)" 'restart does not forget the retry deadline'
+  assert_eq "$commit" "$(in47_result .commit)" 'published result matches the original request'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'stale success cannot conceal a pending retry'
+  IN47_NOW=1000300
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'only one retry when due'
+  assert_eq 0 "$(in47_result '.tools[0].exit')" 'retry publishes success'
+}
 
 t_47_1() {
   in47_daemon_fixture
@@ -507,33 +569,103 @@ t_47_5() {
 
 t_47_6() {
   in47_daemon_fixture
-  local c1=1111111111111111111111111111111111111111
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222 c3=3333333333333333333333333333333333333333
   in47_write_wish "$c1"
-  in47_reply demo 69
+  in47_reply demo 69 'try later'
   IN47_NOW=1000000
   in47_tools_run
   assert_eq 1 "$(in47_calls)" '69 starts the tool once'
   assert_eq 69 "$(in47_result '.tools[0].exit')" '69 is recorded'
+  in47_write_wish "$c2"
+  IN47_NOW=1000100
+  in47_tools_run
+  assert_eq 1 "$(in47_calls)" 'a new commit does not retry 69 before five minutes'
+  assert_eq "$c2" "$(in47_result .commit)" 'a carried 69 result moves to the new commit'
+  assert_eq 'demo 69 try later' \
+    "$(in47_result '[.tools[0].name, .tools[0].exit, .tools[0].text] | join(" ")')" \
+    'a carried 69 keeps its exit and text'
   IN47_NOW=1000299
   in47_tools_run
-  assert_eq 1 "$(in47_calls)" '69 is not retried before five minutes'
+  assert_eq 1 "$(in47_calls)" 'a carried 69 keeps its original five minutes'
   IN47_NOW=1000300
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" '69 is retried after five minutes'
+  assert_eq 2 "$(in47_calls)" '69 is retried after five minutes from the first failure'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'the retry records 69 again'
+  in47_write_wish "$c3"
   in47_reply demo 0
   IN47_NOW=1000599
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" 'the second 69 waits again'
+  assert_eq 2 "$(in47_calls)" 'the second 69 waits again across a new commit'
+  assert_eq "$c3" "$(in47_result .commit)" 'the waiting result moves to the new commit'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" 'the waiting result keeps exit 69'
   IN47_NOW=1000600
   in47_tools_run
   assert_eq 3 "$(in47_calls)" 'the second retry starts at five minutes'
+  assert_eq "$c3" "$(in47_result .commit)" 'the retried result keeps the current commit'
   assert_eq 0 "$(in47_result '.tools[0].exit')" 'the retry replaces exit 69'
   assert_eq done "$(in47_result .state)" 'result is done after retry'
 }
 
-t_47_7() {
+t_47_63() {
   in47_daemon_fixture
   local c1=1111111111111111111111111111111111111111
+  in47_write_wish "$c1"
+  in47_reply demo 69 'try later'
+  IN47_NOW=1000000
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "69 starts the tool ($in47_err)"
+  assert_eq 1 "$(in47_calls)" '69 starts the tool once'
+  assert_eq 69 "$(in47_result '.tools[0].exit')" '69 is recorded'
+  IN47_STATUS_CONFIG=$IN47_T/host.yml
+  IN47_STATUS_DATA=$IN47_T/status-data
+  IN47_STATUS_PUB=$IN47_T/status/underground.json
+  IN47_STATUS_JSON=$IN47_T/status.json
+  mkdir -p "$IN47_T/status" "$IN47_STATUS_DATA" || fail 'cannot make status folders'
+  chmod 700 "$IN47_STATUS_DATA" || fail 'cannot protect status data'
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: %s\n  login_keys: [/tmp/x.pub]\nsource: https://github.com/example/example.git\nbranch: next\n' \
+    "$(ca_test_name "$(id -un)")" "$(id -un)" "$IN47_ROOT" >"$IN47_STATUS_CONFIG" ||
+    fail 'cannot write status config'
+  in47_status_record
+  assert_contains '"state":"attention"' "$IN47_STATUS_OUT" 'a 69 failure needs attention'
+  assert_contains '"id":"tool-failed:demo"' "$IN47_STATUS_OUT" 'a 69 failure reaches status'
+  IN47_NOW=1000299
+  in47_tools_run
+  assert_eq 1 "$(in47_calls)" 'no attempt before 300 seconds'
+  IN47_NOW=1000300
+  in47_reply demo 0
+  in47_tools_run
+  assert_eq 0 "$in47_rc" "recovery retries at 300 seconds ($in47_err)"
+  assert_eq 2 "$(in47_calls)" 'recovery retries at 300 seconds'
+  assert_eq 0 "$(in47_result '.tools[0].exit')" 'recovery replaces exit 69'
+  assert_eq done "$(in47_result .state)" 'recovery finishes the wish'
+  in47_status_record
+  assert_contains '"state":"ok"' "$IN47_STATUS_OUT" 'recovery clears the tool failure'
+  local status rc=0
+  status=$("$UG_REPO_ROOT/core/bin/ug-status" --json --published "$IN47_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 0 "$rc" "ug-status reads the published status ($status)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV[0])
+    abort unless d["state"] == "ok"
+    ends = Array(d["events"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless ends.length == 1
+    history = Array(d["event_history"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless history.length == 1
+  ' "$status" || fail 'recovery publishes exactly one status end event'
+  in47_status_record
+  rc=0
+  status=$("$UG_REPO_ROOT/core/bin/ug-status" --json --published "$IN47_STATUS_PUB" 2>&1) || rc=$?
+  assert_eq 0 "$rc" "ug-status reads the published status again ($status)"
+  /usr/bin/ruby -rjson -e '
+    d = JSON.parse(ARGV[0])
+    history = Array(d["event_history"]).select { |row| row["event"] == "end" && row["id"] == "tool-failed:demo" }
+    abort unless history.length == 1
+    abort unless Array(d["events"]).empty?
+  ' "$status" || fail 'a second status look adds no end event'
+}
+
+t_47_7() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222
   in47_write_wish "$c1"
   in47_reply demo 75
   IN47_NOW=1000000
@@ -543,10 +675,12 @@ t_47_7() {
   IN47_NOW=1000001
   in47_tools_run
   assert_eq 2 "$(in47_calls)" '75 is retried on the next look'
+  in47_write_wish "$c2"
   in47_reply demo 0
   IN47_NOW=1000002
   in47_tools_run
-  assert_eq 3 "$(in47_calls)" 'the next retry starts the tool again'
+  assert_eq 3 "$(in47_calls)" '75 is retried on the first look of a new commit'
+  assert_eq "$c2" "$(in47_result .commit)" 'the new commit result records the 75 retry'
   assert_eq 0 "$(in47_result '.tools[0].exit')" 'a success replaces exit 75'
 }
 
@@ -577,22 +711,63 @@ t_47_8() {
   assert_eq 1 "$(/usr/bin/jq -r '.tools | length' "$IN47_T/result-at-bad")" 'result after first tool has one entry'
   IN47_NOW=2000000
   in47_tools_run
-  assert_eq 2 "$(in47_calls)" 'a failed tool waits for another wish'
+  assert_eq 2 "$(in47_calls)" 'a failed tool stays cached on the same wish'
   in47_write_wish "$c2" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
   IN47_NOW=2000001
   in47_tools_run
-  assert_eq 3 "$(in47_calls)" 'a new wish retries only the failed tool'
-  assert_eq "$c2" "$(in47_result .commit)" 'the new commit is in the result'
-  assert_eq 'one 0 bad 1' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'carried and retried tools are both in the result'
-  in47_write_wish "$c3" '[{"name":"demo","version":"1.0.0","kind":"bin","url":"https://example.invalid/demo","sha256":"0000000000000000000000000000000000000000000000000000000000000000","program":"demo","strip":0,"test":["--version"],"test_seconds":15}]'
+  assert_eq 2 "$(in47_calls)" 'a new commit carries cached failures and successes'
+  assert_eq "$c2" "$(in47_result .commit)" 'the new commit result is published even when all tools carry'
+  assert_eq done "$(in47_result .state)" 'a carried-only result is done'
+  assert_eq 'one 0 bad 1' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'carried success and failure are both in the new commit result'
+  assert_eq "$text" "$(in47_result '.tools[1].text')" 'a carried failure keeps its text'
+  in47_write_wish "$c3" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0),$(in47_tool demo 1.0.0)]"
   IN47_NOW=2000002
   in47_tools_run
-  assert_eq 4 "$(in47_calls)" 'a genuinely new tool starts the installer'
-  assert_eq "demo $c3" "$(in47_result '.tools[0].name + " " + .commit')" 'the new tool is in the result for the new commit'
+  assert_eq 3 "$(in47_calls)" 'a changed selection starts only the genuinely new tool'
+  assert_eq "$c3" "$(in47_result .commit)" 'the changed selection result uses the new commit'
+  assert_eq 'one 0 bad 1 demo 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the changed selection keeps cached failures beside the new tool'
+  assert_eq "$text" "$(in47_result '.tools[1].text')" 'the changed selection keeps the cached failure text'
   local f
   for f in "$IN47_TOOLS"/.wish.* "$IN47_TOOLS"/.err.* "$IN47_TOOLS"/.*.tmp.*; do
     [[ ! -e $f && ! -L $f ]] || fail "a temp file was left behind: $f"
   done
+}
+
+t_47_21() {
+  in47_daemon_fixture
+  local c1=1111111111111111111111111111111111111111 c2=2222222222222222222222222222222222222222 c3=3333333333333333333333333333333333333333 c4=4444444444444444444444444444444444444444 c5=5555555555555555555555555555555555555555
+  in47_write_wish "$c1" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
+  in47_reply bad 7 'still broken'
+  IN47_NOW=1000000
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'both tools start on the first wish'
+  assert_eq 'one 0 bad 7' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the first wish records success and failure'
+  in47_write_wish "$c2" "[$(in47_tool one 1.0.0),$(in47_tool bad 1.0.0)]"
+  IN47_NOW=1000100
+  in47_tools_run
+  assert_eq 2 "$(in47_calls)" 'a new commit keeps failures and successes cached'
+  assert_eq "$c2" "$(in47_result .commit)" 'a carried-only result moves to the new commit'
+  assert_eq 'one 0 bad 7' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'both carried records stay in the new commit result'
+  assert_eq 'still broken' "$(in47_result '.tools[1].text')" 'a carried failure keeps its text'
+  in47_write_wish "$c3" "[$(in47_tool one 1.0.0),$(in47_tool bad 2.0.0)]"
+  in47_reply bad 0
+  IN47_NOW=1000200
+  in47_tools_run
+  assert_eq 3 "$(in47_calls)" 'a changed tool runs immediately'
+  assert_eq "$c3" "$(in47_result .commit)" 'the changed tool result uses the new commit'
+  assert_eq 'one 0 bad 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the changed tool replaces its cached failure'
+  in47_write_wish "$c4" "[$(in47_tool one 1.0.0)]"
+  IN47_NOW=1000300
+  in47_tools_run
+  assert_eq 3 "$(in47_calls)" 'dropping a tool starts nothing'
+  assert_eq "$c4" "$(in47_result .commit)" 'the dropped selection result uses the new commit'
+  assert_eq 'one 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'a dropped tool leaves the new commit result'
+  in47_write_wish "$c5" "[$(in47_tool one 1.0.0),$(in47_tool bad 2.0.0)]"
+  IN47_NOW=1000400
+  in47_tools_run
+  assert_eq 4 "$(in47_calls)" 'a dropped and restored tool runs immediately'
+  assert_eq "$c5" "$(in47_result .commit)" 'the restored tool result uses the new commit'
+  assert_eq 'one 0 bad 0' "$(in47_result '[.tools[] | .name + " " + (.exit | tostring)] | join(" ")')" 'the restored tool and cached success share the result'
 }
 
 t_47_9() {
@@ -639,7 +814,7 @@ t_47_9() {
 
 t_47_10() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=1
@@ -672,7 +847,7 @@ t_47_10() {
 
 t_47_11() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=0
@@ -707,7 +882,7 @@ t_47_11() {
 
 t_47_12() {
   in47_installer_fixture
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   IN47_ROOT_ID=1
@@ -746,6 +921,12 @@ t_47_12() {
   assert_eq "$before_log" "$(wc -l <"$IN47_STORE/install.log" | tr -d ' ')" 'unchanged run adds no log line'
   assert_eq "$before_curl" "$(wc -l <"$IN47_FS/curl.log" | tr -d ' ')" 'unchanged run downloads nothing'
   assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current stays on 1.0.0'
+  in47_install --name demo --version 1.0.0 --kind bin --url https://example.invalid/dead \
+    --sha256 "$sha" --program demo --strip 0 --test-seconds 15 --store "$IN47_STORE" \
+    --stage-user _ugstage --test --help
+  assert_eq 1 "$IN47_RC" 'a changed start test rechecks the stored version'
+  assert_contains 'release identity' "$IN47_ERR" 'the changed start test runs on the stored release'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current stays on 1.0.0 after the changed test fails'
   in47_cleanup_fixture
 }
 
@@ -924,7 +1105,7 @@ t_47_17() {
 t_47_18() {
   in47_installer_fixture
   IN47_ROOT_ID=1
-  in47_bin_payload demo ok
+  in47_bin_payload 1.0.0 ok
   local sha
   sha=$(in47_sha "$IN47_PAY/file")
   mkdir -p "$IN47_STORE/.stage.old/dl" "$IN47_STORE/demo/.new-old" || fail 'cannot make leftover stage folders'
@@ -1025,4 +1206,122 @@ t_47_20() {
   "$wrapper" --name demo >/dev/null 2>"$base/err" || rc=$?
   assert_eq 0 "$rc" "a safe code tree loads the installer lib ($(<"$base/err"))"
   assert_eq loaded "$(<"$marker")" 'the installer lib ran after the checks'
+}
+
+t_47_22() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo version 1.0.0 2026-12-27\n'
+  printf 'commit 0123456789abcdef\n'
+  printf 'other demo 9.9.9\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make named version program executable'
+  local sha1 sha2
+  sha1=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha1" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "a named version with date and later lines installs ($IN47_ERR)"
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'current points to the good version'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo version 1.90 2026-12-27\n'
+  printf 'requested pin 1.9\n'
+  printf 'demo 1.9\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make mismatched version program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.9 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a mismatched version fails the start test'
+  assert_contains 'version mismatch' "$IN47_ERR" 'the version mismatch is named'
+  assert_contains 'publish the matching release or select the reported version' "$IN47_ERR" \
+    'the version mismatch tells how to fix it'
+  assert_eq 1.0.0 "$(readlink "$IN47_STORE/demo/current")" 'the old version stays after a version mismatch'
+  [[ ! -e $IN47_STORE/demo/1.9 ]] || fail 'a mismatched version was stored'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo/1.1.0\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash version program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.1.0 "$sha2" "" bin demo none 15 0
+  assert_eq 0 "$IN47_RC" "the configured-name slash version installs ($IN47_ERR)"
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'current points to the slash version'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo/1.2.1\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash mismatch program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.2.0 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a slash version mismatch fails the start test'
+  assert_contains 'version mismatch' "$IN47_ERR" 'the slash version mismatch is named'
+  assert_contains 'publish the matching release or select the reported version' "$IN47_ERR" \
+    'the slash version mismatch tells how to fix it'
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'the slash version stays after a version mismatch'
+  [[ ! -e $IN47_STORE/demo/1.2.0 ]] || fail 'a mismatched slash version was stored'
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'other/1.3.0\n'
+else
+  printf 'ran %s\n' "$*"
+fi
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make slash wrong-name program executable'
+  sha2=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.3.0 "$sha2" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a slash wrong name fails the start test'
+  assert_contains 'release identity' "$IN47_ERR" 'the slash wrong name is not a release identity'
+  assert_contains 'publish exact version output' "$IN47_ERR" \
+    'the slash wrong name tells how to fix it'
+  assert_eq 1.1.0 "$(readlink "$IN47_STORE/demo/current")" 'the slash version stays after a wrong name'
+  [[ ! -e $IN47_STORE/demo/1.3.0 ]] || fail 'a wrong-name slash version was stored'
+  in47_cleanup_fixture
+}
+
+t_47_23() {
+  in47_installer_fixture
+  IN47_ROOT_ID=0
+  in47_reset_payload
+  cat >"$IN47_PAY/file" <<'EOF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'demo 1.0.0\n' >&2
+  exit 0
+fi
+printf 'ran %s\n' "$*"
+EOF
+  chmod 755 "$IN47_PAY/file" || fail 'cannot make stderr-only version program executable'
+  local sha
+  sha=$(in47_sha "$IN47_PAY/file")
+  in47_do_install 1.0.0 "$sha" "" bin demo none 15 0
+  assert_eq 1 "$IN47_RC" 'a start test with an empty stdout fails'
+  assert_contains 'release identity' "$IN47_ERR" 'the missing release identity is named'
+  assert_contains 'publish exact version output' "$IN47_ERR" \
+    'the missing release identity tells how to fix it'
+  [[ ! -e $IN47_STORE/demo/current && ! -L $IN47_STORE/demo/current ]] || fail 'a failed first install made a current link'
+  [[ ! -e $IN47_STORE/demo/1.0.0 ]] || fail 'a failed first install stored a version'
+  in47_cleanup_fixture
 }

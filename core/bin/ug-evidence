@@ -1,0 +1,142 @@
+#!/usr/bin/ruby
+# Read-only evidence checks for baseline and final build review. Never moves, copies or changes data.
+require 'json'
+require_relative '../lib/evidence'
+
+PROGRAM = 'ug-evidence'
+
+if ARGV == ['help', 'exits']
+  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  exit 0
+end
+
+def usage!
+  raise UG::Evidence::Error.new(
+    64, 'usage',
+    'usage: ug-evidence baseline|review|merge|matrix|redact [--file FILE] [--head REV] ' \
+    '[--build-digest HEX] [--diff-digest HEX] [--out FILE] [--json]',
+    'call it as the message shows'
+  )
+end
+
+json_out = ARGV.include?('--json')
+command = nil
+begin
+  args = ARGV.dup
+  candidate = args.shift
+  usage! unless %w[baseline review merge matrix redact].include?(candidate)
+  command = candidate
+  opts = {}
+  until args.empty?
+    arg = args.shift
+    case arg
+    when '--json'
+      json_out = true
+    when '--file', '--head', '--build-digest', '--diff-digest', '--out'
+      usage! if args.empty?
+      value = args.shift
+      case arg
+      when '--file' then opts[:file] = value
+      when '--head' then opts[:head] = value
+      when '--build-digest' then opts[:build_digest] = value
+      when '--diff-digest' then opts[:diff_digest] = value
+      when '--out' then opts[:out] = value
+      end
+    when /\A--(file|head|build-digest|diff-digest|out)=(.*)\z/
+      key = Regexp.last_match(1)
+      value = Regexp.last_match(2)
+      case key
+      when 'file' then opts[:file] = value
+      when 'head' then opts[:head] = value
+      when 'build-digest' then opts[:build_digest] = value
+      when 'diff-digest' then opts[:diff_digest] = value
+      when 'out' then opts[:out] = value
+      end
+    else
+      usage!
+    end
+  end
+  if command == 'baseline'
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest) || opts.key?(:out)
+  elsif command == 'redact'
+    usage! if opts.key?(:head) || opts.key?(:build_digest) || opts.key?(:diff_digest)
+  else
+    usage! if opts.key?(:out)
+  end
+
+  raw = opts.key?(:file) ? UG::Evidence.read_json_file(opts[:file]) : UG::Evidence.read_json_stdin
+  doc = UG::Evidence.parse_document(raw)
+
+  if command == 'redact'
+    redacted = UG::Evidence.redact_document(doc)
+    if opts.key?(:out)
+      UG::Evidence.write_redacted(opts[:out], redacted)
+      result = {
+        'format' => UG::Evidence::FORMAT,
+        'program' => PROGRAM,
+        'command' => 'redact',
+        'ok' => true,
+        'state' => 'ok',
+        'redacted' => true
+      }
+      if json_out
+        puts JSON.generate(result)
+      else
+        puts 'ug-evidence: evidence redacted'
+      end
+    else
+      puts JSON.generate(redacted)
+    end
+    exit 0
+  end
+
+  result = case command
+           when 'baseline'
+             UG::Evidence.check_baseline(doc)
+           when 'merge'
+             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest], command: 'merge')
+           when 'matrix'
+             UG::Evidence.check_matrix(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest])
+           else
+             UG::Evidence.check_review(doc, head: opts[:head], build_digest: opts[:build_digest],
+                                       diff_digest: opts[:diff_digest])
+           end
+
+  if json_out
+    puts JSON.generate(result)
+  elsif command == 'baseline'
+    puts 'ug-evidence: baseline passed; breaks may run'
+  elsif command == 'matrix'
+    puts 'ug-evidence: build matrix reviewed; nothing was changed'
+  elsif command == 'merge'
+    puts 'ug-evidence: merge evidence reviewed; nothing was changed'
+  else
+    puts 'ug-evidence: final build evidence reviewed; nothing was changed'
+  end
+  exit 0
+rescue UG::Evidence::Error => error
+  if json_out
+    puts JSON.generate(
+      'format' => UG::Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'ok' => false, 'code' => error.code, 'id' => error.id, 'text' => error.message,
+      'action' => error.action || 'read the reason', 'exit' => error.code
+    )
+  else
+    warn "#{PROGRAM}: #{error.message}; #{error.action || 'read the reason'}"
+  end
+  exit error.code
+rescue StandardError
+  if json_out
+    puts JSON.generate(
+      'format' => UG::Evidence::FORMAT, 'program' => PROGRAM, 'command' => command || 'usage',
+      'ok' => false, 'code' => 70, 'id' => 'crashed',
+      'text' => 'the evidence command failed unexpectedly',
+      'action' => 'read the log and fix the program', 'exit' => 70
+    )
+  else
+    warn "#{PROGRAM}: the evidence command failed unexpectedly; read the log and fix the program"
+  end
+  exit 70
+end

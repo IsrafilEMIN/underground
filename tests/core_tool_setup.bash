@@ -39,12 +39,15 @@ t_48_2() {
   ca_root install
   assert_eq 0 "$CA_RC" "account-only install succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'account-only install ends PASS'
-  local p rec
+  local p rec log
   for p in bin lib owner config wish tools logs; do
     [[ ! -e $CA_FS/opt/underground/$p ]] || fail "account-only install creates no $p folder"
   done
   [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'account-only install creates no tools daemon plist'
-  if grep -Eq 'bootstrap|bootout|enable system/underground.tools' "$CA_ST/launchctl.log"; then fail 'account-only install touches no daemon'; fi
+  if grep -Eq 'underground\.tools|underground\.sources' "$CA_ST/launchctl.log"; then fail 'account-only install touches no tools daemon or LaunchAgent'; fi
+  log=$(<"$CA_ST/launchctl.log")
+  assert_contains "bootstrap system $CA_FS/Library/LaunchDaemons/underground.firewall.plist" "$log" 'account-only install bootstraps the firewall daemon'
+  assert_contains 'kickstart -k system/underground.firewall' "$log" 'account-only install kickstarts the firewall daemon'
   if ug_user_exists _ugstage; then fail 'account-only install does not create the staging user'; fi
   if ug_group_exists _ugstage; then fail 'account-only install does not create the staging group'; fi
   rec=$(<"$CA_FS/opt/underground/record")
@@ -399,10 +402,11 @@ t_48_16() {
   csetup_fixture
   csetup_install_account
   csetup_stage_sync
-  local before out before_sudo
+  local before out before_sudo before_launch
   ug_config_load "$CS_SYNC" || fail "sync config loads ($ug_config_error)"
   before=$(tree_digest "$CA_FS/opt/underground")
   before_sudo=$(wc -l <"$CA_ST/sudo.log" | tr -d ' ')
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
   ug_plan_build
   assert_eq 0 "${#ug_plan_refusals[@]}" 'the tools plan has no refusal'
   out=$(ug_plan_print)
@@ -414,7 +418,7 @@ t_48_16() {
   assert_contains 'create staging user _ugstage' "$out" 'the plan lists the staging user'
   assert_eq "$before" "$(tree_digest "$CA_FS/opt/underground")" 'planning the tools changes nothing'
   assert_eq "$before_sudo" "$(wc -l <"$CA_ST/sudo.log" | tr -d ' ')" 'planning the tools does not call sudo'
-  if grep -Eq 'bootstrap|bootout|enable system/underground.tools' "$CA_ST/launchctl.log"; then fail 'planning the tools does not touch launchd'; fi
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail 'planning the tools does not touch launchd'; fi
 }
 
 t_48_17() {
@@ -590,4 +594,46 @@ t_48_23() {
   ca_root install
   assert_eq 0 "$CA_RC" "install with a safe LaunchDaemons folder succeeds ($(<"$CA_ERR"))"
   assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'install with a safe LaunchDaemons folder ends PASS'
+}
+
+t_48_24() {
+  csetup_fixture
+  csetup_install_account
+  csetup_stage_sync
+  : >"$CA_ST/tools_daemon_wrong_identity"
+  ca_root install
+  assert_eq 1 "$CA_RC" 'a foreign username after bootstrap fails installation'
+  assert_contains 'loaded identity or arguments do not match after bootstrap' "$(<"$CA_ERR")" 'the refusal names the failed check'
+  assert_contains 'takeback: cannot undo toolsdaemon' "$(<"$CA_ERR")" 'rollback reports the job that still needs attention'
+  if grep -q 'bootout system/underground.tools' "$CA_ST/launchctl.log"; then fail 'rollback unloaded a foreign job'; fi
+  [[ -e $CA_ST/tools_daemon_loaded && -f $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'rollback discarded the loaded job or its plist'
+  [[ -x $CA_FS/opt/underground/bin/ug-tools && -f $CA_FS/opt/underground/lib/tools.rb ]] || fail 'rollback removed files needed by a scheduled job'
+  local kind
+  for kind in toolsdaemon syncagent syncbin synclib; do
+    assert_contains "$kind " "$(<"$CA_FS/opt/underground/record")" "rollback records $kind"
+  done
+  /bin/rm -f "$CA_ST/tools_daemon_wrong_identity"
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "the owner can remove the runtime after resolving the mismatch ($(<"$CA_ERR"))"
+  csetup_assert_sync_runtime_gone
+}
+
+t_48_25() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  local out rc=0
+  out=$(ug_tools_daemon_print) || fail 'cannot read the system daemon'
+  ug_tools_daemon_loaded_expected "$out" || fail 'the system root job with no username must match'
+  : >"$CA_ST/tools_explicit_root"
+  ug_tools_item_check toolsdaemon || fail 'the explicit root job must match'
+  if ug_tools_daemon_loaded_expected "${out/domain = system/domain = gui\/501}"; then fail 'the GUI domain passed as system'; fi
+  if ug_tools_daemon_loaded_expected "$out"$'\nuid = 501'; then fail 'a non-root uid passed as implicit root'; fi
+  if ug_tools_daemon_loaded_expected "${out/--root/--other}"; then fail 'the wrong argument passed without a username'; fi
+  : >"$CA_ST/launchctl_system_print_fail"
+  ug_sync_explicit_undo=1
+  ug_tools_item_undo toolsdaemon 2>"$CA_T/unload.err" || rc=$?
+  assert_eq 1 "$rc" 'a failed launchctl read is not a missing job'
+  assert_contains 'cannot confirm LaunchDaemon underground.tools is unloaded' "$(<"$CA_T/unload.err")" 'the error names the unresolved job'
+  [[ -f $CA_FS/Library/LaunchDaemons/underground.tools.plist && -e $CA_ST/tools_daemon_loaded ]] || fail 'unknown job state lost the plist or job'
 }

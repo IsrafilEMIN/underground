@@ -1,4 +1,5 @@
 require 'json'
+require 'timeout'
 require 'uri'
 
 module UG
@@ -44,12 +45,18 @@ module UG
 
     KINDS = %w[bin tar tar.gz zip].freeze
     STATES = %w[working done refused].freeze
+    LIFECYCLE_STATES = %w[active archived absent].freeze
     RESERVED_NAMES = %w[result.json install.log].freeze
     LIST_FIELDS = %w[format tools].freeze
-    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds].freeze
+    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
     WISH_FIELDS = %w[format commit tools].freeze
     RESULT_FIELDS = %w[format commit at state tools text].freeze
     RESULT_TOOL_FIELDS = %w[name version exit text].freeze
+    FAILURE_STAGES = %w[input check lock recovery download verify unpack start activate cleanup run].freeze
+    RETRY_DECISIONS = %w[none next-look after-300s].freeze
+    ERROR_RE = /\A[a-z0-9][a-z0-9._-]{0,63}\z/.freeze
+    RESULT_TOOL_OPTIONAL_FIELDS = %w[active_version failed_at stage error action retry request requested_at].freeze
+    RESULT_TOOL_ALLOWED_FIELDS = (RESULT_TOOL_FIELDS + RESULT_TOOL_OPTIONAL_FIELDS).freeze
 
     def self.wish_dir(root)
       File.join(root, 'wish')
@@ -77,6 +84,100 @@ module UG
 
     def self.tool_current_path(root, name, program)
       File.join(root, 'tools', name, 'current', program)
+    end
+
+    def self.tool_state_path(root, name)
+      File.join(root, 'tools', name, '.lifecycle.json')
+    end
+
+    def self.path_in_use?(target)
+      return false unless target.is_a?(String) && target.start_with?('/') && target != '/'
+      st = begin
+        File.lstat(target)
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        return false
+      rescue SystemCallError
+        return true
+      end
+      dir = st.directory? && !st.symlink?
+      if File.directory?('/proc')
+        proc_path_in_use?(target, dir)
+      else
+        lsof_path_in_use?(target, dir)
+      end
+    end
+
+    def self.path_match?(path, target, dir)
+      return false if path.nil? || path.empty?
+      clean = path.sub(/ \(deleted\)\z/, '')
+      dir ? (clean == target || clean.start_with?("#{target}/")) : clean == target
+    end
+
+    def self.proc_path_in_use?(target, dir)
+      Dir.glob('/proc/[0-9]*').sort.each do |folder|
+        pid = File.basename(folder).to_i
+        next if pid == Process.pid
+        %w[cwd exe].each do |name|
+          begin
+            return true if path_match?(File.readlink(File.join(folder, name)), target, dir)
+          rescue SystemCallError
+            next
+          end
+        end
+        begin
+          Dir.glob(File.join(folder, 'fd', '*')).sort.each do |fd|
+            begin
+              return true if path_match?(File.readlink(fd), target, dir)
+            rescue SystemCallError
+              next
+            end
+          end
+        rescue SystemCallError
+          nil
+        end
+        begin
+          File.foreach(File.join(folder, 'maps')) do |line|
+            fields = line.chomp.split(/\s+/, 6)
+            next unless fields.length == 6
+            return true if path_match?(fields[5], target, dir)
+          end
+        rescue SystemCallError
+          next
+        end
+      end
+      false
+    end
+
+    def self.lsof_path_in_use?(target, dir)
+      lsof = ['/usr/sbin/lsof', '/usr/bin/lsof'].find do |path|
+        begin
+          st = File.lstat(path)
+          st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
+        rescue SystemCallError
+          false
+        end
+      end
+      return true if lsof.nil?
+      cmd = [lsof, '-nP', '-F', 'p']
+      cmd += dir ? ['+D', target] : [target]
+      out = nil
+      status = nil
+      begin
+        Timeout.timeout(5) do
+          out = IO.popen(cmd, err: File::NULL, &:read)
+          status = $?
+        end
+      rescue Timeout::Error, SystemCallError
+        return true
+      end
+      pids = out.to_s.each_line.select { |line| line.start_with?('p') }.map { |line| line[1..-1].to_i }
+      return true if pids.any? { |pid| pid != Process.pid }
+      !status.is_a?(Process::Status) || (!status.success? && status.exitstatus != 1)
+    end
+
+    def self.entry_state(entry)
+      state = entry.is_a?(Hash) ? entry['state'] : nil
+      state.is_a?(String) && LIFECYCLE_STATES.include?(state) ? state : 'active'
     end
 
     def self.safe_name(value)
@@ -109,6 +210,154 @@ module UG
 
     def self.valid_name?(name)
       string_field?(name) && NAME_RE.match?(name) && !RESERVED_NAMES.include?(name)
+    end
+
+    def self.fold_segment(value)
+      value.to_s.downcase.unicode_normalize(:nfc)
+    rescue ArgumentError, Encoding::CompatibilityError
+      value.to_s.downcase
+    end
+
+    def self.reserved_segment?(part)
+      folded = fold_segment(part)
+      folded == '.git' || folded.start_with?('.ug-')
+    end
+
+    def self.valid_program_path?(value)
+      return false unless string_field?(value) && PROGRAM_RE.match?(value)
+      parts = value.split('/', -1)
+      return false if parts.any? { |part| part == '.' || part == '..' }
+      return false if parts.any? { |part| reserved_segment?(part) }
+      true
+    end
+
+    def self.release_unsafe!(text, id = 'tools-unsafe', action = 'restore the protected tool release or reinstall the selected version')
+      raise UG::Error.new(77, id, text, action)
+    end
+
+    def self.release_lstat(path, id)
+      File.lstat(path)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      nil
+    rescue SystemCallError
+      release_unsafe!('the tool release path cannot be read', id)
+    end
+
+    def self.check_release_dir!(st, what, id)
+      unless st.directory? && !st.symlink? && [0, Process.euid].include?(st.uid)
+        release_unsafe!("#{what} is not a plain protected folder", id)
+      end
+      if (st.mode & 0o022) != 0
+        release_unsafe!("#{what} is writable by group or others", id)
+      end
+      st
+    end
+
+    def self.protected_release_metadata?(entry, st)
+      match = /\A\.(?:manifest|test)-(.+)\z/.match(entry)
+      return false unless match
+      version = match[1]
+      return false unless VERSION_RE.match?(version) && !%w[latest current].include?(version.downcase)
+      st.file? && !st.symlink? && st.nlink == 1 &&
+        [0, Process.euid].include?(st.uid) &&
+        (st.mode & 0o222) == 0 && (st.mode & 0o111) == 0
+    end
+
+    def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')
+      entries = begin
+        Dir.children(tool_dir).sort
+      rescue SystemCallError
+        return true
+      end
+      versioned = entries.include?('current')
+      flat = entries.any? do |entry|
+        next false if entry == 'current' || entry == '.lifecycle.json'
+        st = release_lstat(File.join(tool_dir, entry), id)
+        next false unless st
+        next false if protected_release_metadata?(entry, st)
+        st.file? || st.symlink? || %w[bin lib share].include?(entry)
+      end
+      if versioned && flat
+        release_unsafe!("mixed layout: tool #{name} has both flat and versioned release markers", id,
+                        'remove the flat release files and reinstall the tool')
+      end
+      true
+    end
+
+    # Inspect the installed release without following an agent-replaceable link.
+    # Missing pieces mean "not installed"; unsafe pieces are refused.
+    def self.inspect_installed_release(root, name, id: 'tools-unsafe')
+      return { 'status' => 'missing' } unless root.is_a?(String) && root.start_with?('/') && valid_name?(name)
+      root_st = release_lstat(root, id)
+      return { 'status' => 'missing' } if root_st.nil?
+      check_release_dir!(root_st, 'the tool installation root', id)
+      tools_st = release_lstat(File.join(root, 'tools'), id)
+      return { 'status' => 'missing' } if tools_st.nil?
+      check_release_dir!(tools_st, 'the tool store', id)
+      tool_dir = File.join(root, 'tools', name)
+      name_st = release_lstat(tool_dir, id)
+      return { 'status' => 'missing' } if name_st.nil?
+      check_release_dir!(name_st, 'the tool folder', id)
+      check_mixed_layout!(tool_dir, name, id)
+      current = File.join(tool_dir, 'current')
+      curr_st = release_lstat(current, id)
+      return { 'status' => 'missing' } if curr_st.nil?
+      release_unsafe!('an installed tool current path is not a link', id) unless curr_st.symlink?
+      target = begin
+        File.readlink(current)
+      rescue SystemCallError
+        release_unsafe!('an installed tool current link cannot be read', id)
+      end
+      unless target == File.basename(target) && VERSION_RE.match?(target) && !%w[latest current].include?(target.downcase)
+        release_unsafe!('a tool current link does not point to a version folder', id)
+      end
+      vdir = File.join(tool_dir, target)
+      vst = release_lstat(vdir, id)
+      release_unsafe!('an installed tool current link is broken', id) if vst.nil?
+      check_release_dir!(vst, 'an installed tool path', id)
+      real_tool = begin
+        File.realpath(tool_dir)
+      rescue SystemCallError
+        release_unsafe!('the tool folder cannot be resolved', id)
+      end
+      real_v = begin
+        File.realpath(vdir)
+      rescue SystemCallError
+        release_unsafe!('the tool release cannot be resolved', id)
+      end
+      release_unsafe!('an installed tool path escapes its tool folder', id) unless real_v == File.join(real_tool, target)
+      { 'status' => 'ok', 'version' => target, 'dir' => vdir, 'tool_dir' => tool_dir }
+    end
+
+    def self.release_program!(root, name, version, program, id: 'tools-unsafe')
+      info = inspect_installed_release(root, name, id: id)
+      return nil unless info['status'] == 'ok' && info['version'] == version
+      return nil unless valid_program_path?(program)
+      path = info['dir']
+      parts = program.split('/')
+      parts.each_with_index do |part, index|
+        path = File.join(path, part)
+        st = release_lstat(path, id)
+        return nil if st.nil?
+        release_unsafe!('the validator program contains a link', id) if st.symlink?
+        final = index == parts.length - 1
+        unless final
+          check_release_dir!(st, 'the validator program parent', id)
+          next
+        end
+        unless st.file? && st.nlink == 1 && [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+          release_unsafe!('the validator program is not a plain protected file', id)
+        end
+        return nil unless (st.mode & 0o111) != 0
+      end
+      path
+    end
+
+    def self.valid_utc_time?(value)
+      return false unless string_field?(value) && TIME_RE.match?(value)
+      Time.utc(*value.scan(/\d+/).map(&:to_i)).strftime('%Y-%m-%dT%H:%M:%SZ') == value
+    rescue ArgumentError
+      false
     end
 
     HOST_RE = /\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z/.freeze
@@ -149,22 +398,29 @@ module UG
       unless string_field?(version) && VERSION_RE.match?(version) && !reserved_version
         invalid!("#{where} (#{name}): version must be exact text, not latest or current", source)
       end
+      state = item.key?('state') ? item['state'] : 'active'
+      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
+        invalid!("#{where} (#{name}): state must be active, archived or absent", source)
+      end
       kind = item.key?('kind') ? item['kind'] : 'bin'
       unless kind.is_a?(String) && KINDS.include?(kind)
         invalid!("#{where} (#{name}): kind must be one of #{KINDS.join(', ')}", source)
       end
       url = item['url']
-      unless valid_url?(url)
-        invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source)
+      if state == 'active' || item.key?('url')
+        unless valid_url?(url)
+          invalid!("#{where} (#{name}): url must be https:// with a host, no credentials or spaces, and at most 2000 characters", source)
+        end
       end
       sha256 = item['sha256']
-      unless string_field?(sha256) && SHA_RE.match?(sha256)
-        invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
+      if state == 'active' || item.key?('sha256')
+        unless string_field?(sha256) && SHA_RE.match?(sha256)
+          invalid!("#{where} (#{name}): sha256 must be 64 lowercase hex digits", source)
+        end
       end
       program = item.key?('program') ? item['program'] : name
-      unless string_field?(program) && PROGRAM_RE.match?(program) &&
-             program.split('/', -1).none? { |part| part == '.' || part == '..' }
-        invalid!("#{where} (#{name}): program must be a plain relative path without . or .. parts", source)
+      unless valid_program_path?(program)
+        invalid!("#{where} (#{name}): program must be a plain relative path without . or .. or reserved parts", source)
       end
       strip = item.key?('strip') ? item['strip'] : 0
       unless strip.is_a?(Integer) && (strip == 0 || strip == 1)
@@ -186,17 +442,19 @@ module UG
       unless test_seconds.is_a?(Integer) && test_seconds >= 1 && test_seconds <= 120
         invalid!("#{where} (#{name}): test_seconds must be a whole number from 1 to 120", source)
       end
-      {
+      entry = {
         'name' => name,
         'version' => version,
-        'kind' => kind,
-        'url' => url,
-        'sha256' => sha256,
-        'program' => program,
-        'strip' => strip,
-        'test' => test.map { |word| word.dup },
-        'test_seconds' => test_seconds
+        'kind' => kind
       }
+      entry['url'] = url if state == 'active' || item.key?('url')
+      entry['sha256'] = sha256 if state == 'active' || item.key?('sha256')
+      entry['program'] = program
+      entry['strip'] = strip
+      entry['test'] = test.map { |word| word.dup }
+      entry['test_seconds'] = test_seconds
+      entry['state'] = state
+      entry
     end
 
     def self.validate_entries(list, source)
@@ -234,7 +492,7 @@ module UG
         invalid!('the wish is not valid UTF-8', source, 'check the wish folder and run ug-sync')
       end
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32)
+        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
       rescue DuplicateField => e
         invalid!("the wish repeats the field #{safe_name(e.message)}", source, 'check the wish folder and run ug-sync')
       rescue JSON::ParserError
@@ -257,7 +515,7 @@ module UG
     def self.validate_result_tool(item, index)
       where = "result tool #{index + 1}"
       invalid!("#{where} must be a map", 'result') unless item.is_a?(Hash)
-      check_map_keys!(item, RESULT_TOOL_FIELDS, 'result', where)
+      check_map_keys!(item, RESULT_TOOL_ALLOWED_FIELDS, 'result', where)
       RESULT_TOOL_FIELDS.each do |key|
         invalid!("#{where}: #{key} must be given", 'result') unless item.key?(key)
       end
@@ -271,7 +529,70 @@ module UG
       unless string_field?(text) && text.length <= 300 && PRINTABLE_ASCII_RE.match?(text)
         invalid!("#{where}: text must be printable ASCII, at most 300 characters", 'result')
       end
-      { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
+      entry = { 'name' => name, 'version' => version, 'exit' => code, 'text' => text }
+      if item.key?('active_version')
+        invalid!("#{where}: active_version is only allowed on a failed entry", 'result') if code == 0
+        active = item['active_version']
+        reserved_active = string_field?(active) && %w[latest current].include?(active.downcase)
+        unless active.nil? || (string_field?(active) && VERSION_RE.match?(active) && !reserved_active)
+          invalid!("#{where}: active_version must be an exact version or null", 'result')
+        end
+        entry['active_version'] = active
+      end
+      if item.key?('failed_at')
+        invalid!("#{where}: failed_at is only allowed on a failed entry", 'result') if code == 0
+        failed_at = item['failed_at']
+        valid_time = false
+        if string_field?(failed_at) && TIME_RE.match?(failed_at)
+          valid_time = begin
+            parsed = Time.utc(*failed_at.scan(/\d+/).map(&:to_i))
+            parsed.strftime('%Y-%m-%dT%H:%M:%SZ') == failed_at
+          rescue ArgumentError
+            false
+          end
+        end
+        invalid!("#{where}: failed_at must be a UTC timestamp", 'result') unless valid_time
+        entry['failed_at'] = failed_at
+      end
+      if item.key?('stage')
+        invalid!("#{where}: stage is only allowed on a failed entry", 'result') if code == 0
+        stage = item['stage']
+        invalid!("#{where}: stage must be a known stage", 'result') unless string_field?(stage) && FAILURE_STAGES.include?(stage)
+        entry['stage'] = stage
+      end
+      if item.key?('error')
+        invalid!("#{where}: error is only allowed on a failed entry", 'result') if code == 0
+        error = item['error']
+        invalid!("#{where}: error must be a stable error id", 'result') unless string_field?(error) && ERROR_RE.match?(error)
+        entry['error'] = error
+      end
+      if item.key?('action')
+        invalid!("#{where}: action is only allowed on a failed entry", 'result') if code == 0
+        action = item['action']
+        unless string_field?(action) && action.length.between?(1, 200) && PRINTABLE_ASCII_RE.match?(action)
+          invalid!("#{where}: action must be printable ASCII, at most 200 characters", 'result')
+        end
+        entry['action'] = action
+      end
+      if item.key?('retry')
+        invalid!("#{where}: retry is only allowed on a failed entry", 'result') if code == 0
+        retry_value = item['retry']
+        invalid!("#{where}: retry must be a known decision", 'result') unless string_field?(retry_value) && RETRY_DECISIONS.include?(retry_value)
+        entry['retry'] = retry_value
+      end
+      if item.key?('request')
+        invalid!("#{where}: request is only allowed on a failed entry", 'result') if code == 0
+        request = item['request']
+        invalid!("#{where}: request must be a 64 hex digest", 'result') unless string_field?(request) && SHA_RE.match?(request)
+        entry['request'] = request
+      end
+      if item.key?('requested_at')
+        invalid!("#{where}: requested_at is only allowed on a failed entry", 'result') if code == 0
+        requested_at = item['requested_at']
+        invalid!("#{where}: requested_at must be a UTC timestamp", 'result') unless valid_utc_time?(requested_at)
+        entry['requested_at'] = requested_at
+      end
+      entry
     end
 
     def self.parse_result_bytes(bytes, max_bytes: MAX_RESULT)
@@ -282,7 +603,7 @@ module UG
       raw = bytes.dup.force_encoding('UTF-8')
       invalid!('the result is not valid UTF-8', 'result', action) unless raw.valid_encoding?
       doc = begin
-        JSON.parse(raw, object_class: StrictMap, max_nesting: 32)
+        JSON.parse(raw, object_class: StrictMap, max_nesting: 32, allow_duplicate_key: false)
       rescue DuplicateField => e
         invalid!("the result repeats the field #{safe_name(e.message)}", 'result', action)
       rescue JSON::ParserError

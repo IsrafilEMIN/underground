@@ -16,13 +16,25 @@ csy_fixture() {
 
 t_46_1() {
   csy_fixture
-  printf 'account: {}\n' >"$CS_CONFIG"
+  printf 'account:\n  name: %s\n  folder: %s\n' "$(ca_test_name "$(id -un)")" "$CS_ROOT" >"$CS_CONFIG"
   csy_run --json
   assert_eq 0 "$CS_RC" 'an account without a source works'
   assert_contains '"connected":false' "$CS_OUT" 'no source means nothing connected'
   local rc=0
   "$CS_BIN" --check >/dev/null 2>&1 || rc=$?
   assert_eq 78 "$rc" 'no implicit settings file'
+  mkdir -p "$CS_ROOT/config" "$CS_ROOT/owner"
+  ln -s 0123456789abcdef0123456789abcdef01234567 "$CS_ROOT/config/current"
+  csy_run --json
+  assert_eq 78 "$CS_RC" 'an account-only config keeps an active delivery'
+  assert_contains 'missing source' "$CS_OUT" 'the missing source is named'
+  assert_contains 'restore source in host.yml or withdraw' "$CS_OUT" 'the missing source gives the next step'
+  rm "$CS_ROOT/config/current"
+  rm "$CS_CONFIG"
+  csy_run --json
+  assert_eq 78 "$CS_RC" 'a missing host config is refused'
+  assert_contains 'host settings missing' "$CS_OUT" 'the missing host config is named'
+  assert_contains 'restore host.yml or withdraw' "$CS_OUT" 'the missing host config gives the next step'
 }
 
 t_46_2() {
@@ -105,7 +117,19 @@ t_46_5() {
   assert_contains "$first" "$(<"$CS_PUBLISHED/underground.json")" 'status names last delivered commit'
   printf 'places: []\n' >"$repo/places.yml"
   git -C "$repo" commit -qam remove && git -C "$repo" push -q "$CS_DIR/server.git" next || fail 'publish removal'
+  csy_run --json
+  assert_eq 78 "$CS_RC" "an unapproved withdrawal is refused: $CS_OUT"
+  assert_contains 'withdrawal not approved' "$CS_OUT" 'the refusal names the unapproved withdrawal'
+  assert_eq "$first" "$(readlink "$current")" 'an unapproved withdrawal keeps the good config'
+  csy_run --check --json
+  assert_eq 0 "$CS_RC" "a withdrawal preview: $CS_OUT"
+  assert_contains '"removals":["place:item.txt"]' "$CS_OUT" 'the preview names the removed placement'
+  local plan_id
+  plan_id=$(printf '%s' "$CS_OUT" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["withdrawal"]["plan_id"]')
+  [[ $plan_id =~ ^[0-9a-f]{64}$ ]] || fail 'the preview gives a plan id'
+  printf '%s' "$CS_OUT" | /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces -rjson -e 'UG::Places.write_approval(ARGV[0], JSON.parse(STDIN.read)["withdrawal"])' "$CS_ROOT/owner" || fail 'cannot write the approval'
   csy_run
   assert_eq 0 "$CS_RC" "resume delivery: $CS_OUT"
   [[ ! -e $current/item.txt && -f $CS_ROOT/config/$first/item.txt ]] || fail 'removed item is active or old copy gone'
+  [[ ! -e $CS_ROOT/owner/withdrawal-approval.json ]] || fail 'the approval is consumed'
 }

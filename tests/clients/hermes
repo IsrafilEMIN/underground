@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+dir=$(cd "${BASH_SOURCE[0]%/*}" && pwd)
+ruby=${RUBY:-/usr/bin/ruby}
+if [[ ! -x $ruby ]]; then
+  ruby=$(command -v ruby)
+fi
+exec "$ruby" "$dir/acceptance.rb" hermes "$@"

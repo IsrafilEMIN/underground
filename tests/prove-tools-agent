@@ -92,7 +92,7 @@ case $mode in
     /bin/chmod 600 "$dir/writer.pid" "$dir/omp.pid" || exit 1
     i=0
     while (( i < 300 )); do
-      if [[ -f $dir/out.jsonl ]] && /usr/bin/grep -q '"type":"ready"' "$dir/out.jsonl" 2>/dev/null; then
+      if [[ -f $dir/out.jsonl ]] && /usr/bin/grep -Eq '^[[:space:]]*\{[[:space:]]*"type"[[:space:]]*:[[:space:]]*"ready"' "$dir/out.jsonl" 2>/dev/null; then
         if record_identity omp "$child" && record_identity writer "$writer"; then
           exit 0
         fi

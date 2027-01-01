@@ -13,6 +13,7 @@ module UG
     MAX_STATE = 1_048_576
     MAX_ERR = 1_048_576
     DARWIN = RbConfig::CONFIG['host_os'].to_s.include?('darwin')
+    DETAIL_PREFIX = 'ug-install-tool-detail: '.freeze
 
     def self.stop(code_name, detail)
       code = 70
@@ -256,6 +257,60 @@ module UG
       bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
     end
 
+    def parse_installer_detail(raw)
+      detail = nil
+      raw.to_s.each_line do |line|
+        next unless line.start_with?(DETAIL_PREFIX)
+        doc = begin
+          JSON.parse(line[DETAIL_PREFIX.size, line.length])
+        rescue JSON::ParserError, TypeError
+          nil
+        end
+        detail = doc if doc.is_a?(Hash)
+      end
+      detail
+    end
+
+    def failure_fallback(code, gate)
+      retry_value = if code == 69
+                      'after-300s'
+                    elsif code == 75 || ((code == 2 || code == 77) && gate)
+                      'next-look'
+                    else
+                      'none'
+                    end
+      if gate
+        if code == 2
+          return ['recovery', 'selection-held', 'resolve the held selection with ug-recover', retry_value]
+        end
+        return ['recovery', 'recovery-blocked', 'resolve the recovery state before installing', retry_value]
+      end
+      case code
+      when 69 then ['download', 'download-unreachable', 'check the network and address, then retry', retry_value]
+      when 75 then ['lock', 'busy', 'try again later', retry_value]
+      when 2 then ['run', 'refused', 'read the reason; do not blindly retry', retry_value]
+      when 77 then ['run', 'unsafe', 'fix what the message names; nothing was changed', retry_value]
+      when 78 then ['run', 'settings', 'correct the named setting', retry_value]
+      when 124 then ['start', 'timeout', 'read the log, then retry', retry_value]
+      when 1 then ['run', 'failed', 'read the failure and fix it', retry_value]
+      else ['run', "exit-#{code}", 'read the failure and fix it', retry_value]
+      end
+    end
+
+    def failure_meta(detail, code, gate)
+      fallback = failure_fallback(code, gate)
+      doc = detail.is_a?(Hash) ? detail : {}
+      stage = doc['stage']
+      stage = fallback[0] unless stage.is_a?(String) && UG::Tools::FAILURE_STAGES.include?(stage)
+      error = doc['error']
+      error = fallback[1] unless error.is_a?(String) && error.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
+      action = doc['action']
+      unless action.is_a?(String) && action.length.between?(1, 200) && action.match?(/\A[\x20-\x7e]+\z/)
+        action = fallback[2]
+      end
+      [stage, error, action, fallback[3]]
+    end
+
     def atomic_write(path, text, mode)
       dir = File.dirname(path)
       base = File.basename(path)
@@ -335,26 +390,63 @@ module UG
       ) + "\n"
     end
 
+    def protected_directory?(stat, path)
+      stat.directory? && stat.uid == Process.uid && (stat.mode & 0o022).zero? &&
+        !(@root_mode && acl_allow?(path))
+    end
+
+    # A missing selection is different from one we cannot safely identify.
+    def active_version(name)
+      dir = File.join(@tools_dir, name)
+      folder = lstat_or_nil(dir)
+      return nil unless folder
+      return :unknown unless protected_directory?(folder, dir)
+      path = UG::Tools.tool_current(@root, name)
+      link = lstat_or_nil(path)
+      return nil unless link
+      return :unknown unless link.symlink? && link.uid == Process.uid
+      version = File.readlink(path).b
+      return :unknown unless UG::Tools::VERSION_RE.match?(version)
+      return :unknown if %w[current latest].include?(version.downcase)
+      release = File.join(dir, version)
+      target = lstat_or_nil(release)
+      return :unknown unless target && protected_directory?(target, release)
+      version
+    rescue SystemCallError
+      :unknown
+    end
+
     def result_tools(state_tools, wish_tools)
       wish_tools.map do |w|
         t = state_tools.find { |e| e['name'] == w['name'] && e['version'] == w['version'] }
-        t && { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
+        t && t.slice('name', 'version', 'exit', 'text', 'active_version', 'failed_at',
+                     'stage', 'error', 'action', 'retry', 'request', 'requested_at')
       end.compact
     end
 
     def result_text(commit, at, state, text, state_tools, wish_tools)
       result = { 'format' => 1, 'commit' => commit, 'at' => at, 'state' => state }
       result['text'] = text if state == 'refused'
-      list = state == 'refused' ? [] : result_tools(state_tools, wish_tools)
-      result['tools'] = list.map do |t|
-        { 'name' => t['name'], 'version' => t['version'], 'exit' => t['exit'], 'text' => t['text'].to_s }
-      end
+      result['tools'] = state == 'refused' ? [] : result_tools(state_tools, wish_tools)
       JSON.generate(result) + "\n"
     end
 
-    def plain_result_ok?
-      st = lstat_or_nil(@result_file)
-      !!(st && st.file? && st.size > 0)
+    def publish_result(result)
+      atomic_write(@result_file, result, 0o644)
+    rescue SystemCallError => e
+      stop('failed', "cannot publish tool result (#{e.class}); check result.json and retry ug-tools")
+    end
+
+    # Commit retry deadlines before publishing. On restart the public copy can
+    # be rebuilt from private state without running the installer again.
+    def commit_result(state_doc, result)
+      atomic_write(@state_file, state_doc, 0o600)
+      publish_result(result)
+    end
+
+    def repair_result(state, tools)
+      expected = result_text(state['commit'], state['at'], state['state'], state['text'], state['tools'], tools)
+      publish_result(expected) unless safe_read_plain(@result_file, MAX_STATE) == expected
     end
 
     def refuse(commit, reason)
@@ -364,11 +456,10 @@ module UG
       text = 'the wish was refused' if text.empty?
       key = "refused:#{Digest::SHA256.hexdigest(text)}"
       state = load_state(key, result_commit)
-      return if state && state['state'] == 'refused' && plain_result_ok?
+      return repair_result(state, []) if state && state['state'] == 'refused'
       result = result_text(result_commit, at, 'refused', text, [], [])
       state_doc = state_text(key, result_commit, at, 'refused', text, [])
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_doc, 0o600)
+      commit_result(state_doc, result)
       warn "#{PROGRAM}: refused: #{text}"
     end
 
@@ -376,27 +467,21 @@ module UG
       at = at_time(@now)
       result = result_text(commit, at, 'done', '', [], [])
       state_doc = state_text(key, commit, at, 'done', '', [])
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_doc, 0o600)
+      commit_result(state_doc, result)
     end
 
-    def decide(state, tool, exact, prior)
-      unless exact
-        entry = prior.find { |t| t['key'] == tool_digest(tool) }
-        return entry && entry['exit'] == 0 ? 'carry' : 'run'
-      end
-      return 'run' if state.nil? || state['state'] == 'refused'
-      entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
-      return 'run' if entry.nil?
+    def due?(entry)
+      return true unless entry
+      return true if entry['exit'] == 77 && entry['retry'] == 'next-look'
       case entry['exit']
-      when 0 then 'skip'
-      when 69 then @now.to_i < entry['retry_at'].to_i ? 'wait' : 'run'
-      when 75 then 'run'
-      else 'skip'
+      when 2 then entry['retry_gate'] == true
+      when 69 then @now.to_i >= entry['retry_at'].to_i
+      when 75 then true
+      else false
       end
     end
 
-    def run_installer(tool)
+    def run_installer(tool, stage_only: false)
       err_path = temp_file('.err.')
       begin
         args = [
@@ -405,6 +490,7 @@ module UG
           '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
           '--store', @tools_dir, '--stage-user', @stage_user
         ]
+        args << '--stage-only' if stage_only
         tool['test'].each { |word| args << '--test'; args << word }
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => '/var/empty' }
         pid = Process.spawn(env, *args, unsetenv_others: true, chdir: '/', in: File::NULL, out: File::NULL, err: err_path)
@@ -416,8 +502,9 @@ module UG
         rescue SystemCallError
           ''
         end
-        line = raw.to_s.lines.last.to_s
-        [rc, printable_text(line)]
+        lines = raw.to_s.lines.reject { |l| l.start_with?(DETAIL_PREFIX) }
+        line = lines.last.to_s
+        [rc, printable_text(line), parse_installer_detail(raw)]
       ensure
         begin
           File.unlink(err_path)
@@ -427,7 +514,7 @@ module UG
       end
     end
 
-    def record(state, key, commit, wish_tools, tool, code, text)
+    def record(state, key, commit, wish_tools, tool, code, text, gate: false, detail: nil)
       at = at_time(@now)
       if state.nil? || state['state'] == 'refused'
         state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at, 'state' => 'working', 'text' => '', 'tools' => [] }
@@ -442,16 +529,246 @@ module UG
       entry['version'] = tool['version']
       entry['key'] = tool_digest(tool)
       entry['exit'] = code
+      entry.delete('active_version')
+      unless code.zero?
+        active = active_version(tool['name'])
+        entry['active_version'] = active unless active == :unknown
+      end
       entry['text'] = printable_text(text)
+      if code.zero?
+        entry.delete('failed_at')
+        entry.delete('stage')
+        entry.delete('error')
+        entry.delete('action')
+        entry.delete('retry')
+        entry.delete('request')
+        entry.delete('requested_at')
+      else
+        entry['failed_at'] ||= at
+        entry['requested_at'] ||= at
+        entry['request'] = tool_digest(tool)
+        stage, error, action, retry_value = failure_meta(detail, code, gate)
+        entry['stage'] = stage
+        entry['error'] = error
+        entry['action'] = action
+        entry['retry'] = retry_value
+      end
       entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
+      if gate && code == 2
+        entry['retry_gate'] = true
+      else
+        entry.delete('retry_gate')
+      end
       included = result_tools(tools_state, wish_tools)
       new_state = included.length >= wish_tools.length ? 'done' : 'working'
       state['state'] = new_state
       state['at'] = at
       result = result_text(commit, at, new_state, '', tools_state, wish_tools)
-      atomic_write(@result_file, result, 0o644)
-      atomic_write(@state_file, state_text(key, commit, at, new_state, '', tools_state), 0o600)
+      commit_result(state_text(key, commit, at, new_state, '', tools_state), result)
       state
+    end
+
+    def recovery_gate(tool)
+      path = File.join(@root, 'recovery', 'state.json')
+      st = lstat_or_nil(path)
+      return nil unless st
+      raw = safe_read_plain(path, MAX_STATE)
+      if !st.file? || st.symlink? || st.uid != (@root_mode ? 0 : Process.uid) ||
+         (st.mode & 0o022) != 0 || st.size > MAX_STATE || raw.nil?
+        return [75, 'recovery state is damaged; resolve the recovery state']
+      end
+      doc = begin
+        JSON.parse(raw)
+      rescue JSON::ParserError
+        return [75, 'recovery state is damaged; resolve the recovery state']
+      end
+      unless doc.is_a?(Hash) && doc['format'] == 1 && doc['tools'].is_a?(Hash)
+        return [75, 'recovery state is damaged; resolve the recovery state']
+      end
+      pending_stages = %w[prepared preparing protecting protected trying trial reverting]
+      doc['tools'].each do |name, item|
+        unless name.is_a?(String) && name.match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/) && item.is_a?(Hash)
+          return [75, 'recovery state is damaged; resolve the recovery state']
+        end
+        if item['blocked'].is_a?(Hash)
+          return [75, "recovery blocked for #{name}; resolve the recovery state"]
+        end
+        if item['cleanup'].is_a?(Hash)
+          return [75, "recovery cleanup pending for #{name}; finish the recovery step"]
+        end
+        pending = item['pending']
+        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
+          unless pending['version'].is_a?(String) && pending['version'].match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/)
+            return [75, 'recovery state is damaged; resolve the recovery state']
+          end
+          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
+        end
+        next unless name == tool['name']
+        held = item['held']
+        if held.is_a?(Hash) && held['version'] == tool['version']
+          return [2, "rejected selection held for #{name}@#{tool['version']}; resolve it explicitly"]
+        end
+        if UG::Tools.entry_state(tool) == 'active'
+          marker = lstat_or_nil(UG::Tools.tool_state_path(@root, name))
+          accepted = item['accepted']
+          if marker && marker.file? && accepted.is_a?(Hash) &&
+             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
+            return [77,
+                    "archived mismatch: reactivating #{name}@#{tool['version']} does not match the accepted session data for #{name}@#{accepted['version']}; restore the accepted version and verify",
+                    { 'stage' => 'recovery', 'error' => 'archived-mismatch',
+                      'action' => 'restore the accepted tool version and verify recovery before starting',
+                      'retry' => 'none' }]
+          end
+        end
+      end
+      nil
+    end
+
+    def absent_version?(text)
+      text.is_a?(String) && UG::Tools::VERSION_RE.match?(text) &&
+        !%w[current latest].include?(text.downcase)
+    end
+
+    def check_absent_tree(path)
+      stack = [path]
+      until stack.empty?
+        dir = stack.pop
+        entries = begin
+          Dir.children(dir)
+        rescue SystemCallError
+          return false
+        end
+        entries.each do |entry|
+          child = File.join(dir, entry)
+          st = lstat_or_nil(child)
+          return false unless st && (st.directory? || st.file?)
+          stack << child if st.directory?
+        end
+      end
+      true
+    end
+
+    def remove_absent_tree(path)
+      st = File.lstat(path)
+      if st.directory?
+        File.chmod(0o700, path)
+        Dir.children(path).each do |entry|
+          remove_absent_tree(File.join(path, entry))
+        end
+        Dir.rmdir(path)
+      else
+        File.unlink(path)
+      end
+    end
+
+    def apply_archive(tool)
+      name = tool['name']
+      version = tool['version']
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [0, 'archived'] unless st
+      unless protected_directory?(st, dir)
+        return [77, "the tool folder #{name} is not a protected folder"]
+      end
+      link_path = UG::Tools.tool_current(@root, name)
+      link = lstat_or_nil(link_path)
+      if link && !link.symlink?
+        return [77, "the current entry of #{name} is not a link"]
+      end
+      marker_path = UG::Tools.tool_state_path(@root, name)
+      mst = lstat_or_nil(marker_path)
+      if mst && !mst.file?
+        return [77, "the lifecycle file of #{name} is not a plain file"]
+      end
+      begin
+        File.chmod(0o700, dir)
+        File.unlink(link_path) if link
+        marker = {
+          'format' => 1,
+          'name' => name,
+          'state' => 'archived',
+          'version' => version
+        }
+        atomic_write(marker_path, JSON.generate(marker) + "\n", 0o600)
+      rescue SystemCallError => e
+        return [77, "cannot archive #{name}: #{e.message}"]
+      end
+      [0, 'archived']
+    end
+
+    def apply_absent(tool)
+      name = tool['name']
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [0, 'removed'] unless st
+      unless protected_directory?(st, dir)
+        return [77, "the tool folder #{name} is not a protected folder"]
+      end
+      if UG::Tools.path_in_use?(dir)
+        return [2, "the tool #{name} is in use"]
+      end
+      entries = begin
+        Dir.children(dir)
+      rescue SystemCallError => e
+        return [77, "cannot inspect the tool folder #{name}: #{e.message}"]
+      end
+      entries.each do |entry|
+        path = File.join(dir, entry)
+        est = lstat_or_nil(path)
+        unless est
+          return [77, "the tool folder #{name} changed while it was checked"]
+        end
+        if entry == 'current'
+          unless est.symlink?
+            return [77, "the tool folder #{name} holds a current entry that is not a link"]
+          end
+        elsif entry == '.lifecycle.json'
+          unless est.file? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected lifecycle file"]
+          end
+        elsif entry.start_with?('.manifest-', '.test-')
+          version = entry.sub(/\A\.(?:manifest|test)-/, '')
+          unless absent_version?(version) && est.file? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected file #{UG::Tools.safe_name(entry)}"]
+          end
+        elsif absent_version?(entry)
+          unless est.directory? && !est.symlink?
+            return [77, "the tool folder #{name} holds an unexpected entry #{UG::Tools.safe_name(entry)}"]
+          end
+          unless check_absent_tree(path)
+            return [77, "the version folder #{UG::Tools.safe_name(entry)} of #{name} holds an unexpected item"]
+          end
+        else
+          return [77, "the tool folder #{name} holds an unexpected entry #{UG::Tools.safe_name(entry)}"]
+        end
+      end
+      begin
+        remove_absent_tree(dir)
+      rescue SystemCallError => e
+        return [77, "cannot remove #{name}: #{e.message}"]
+      end
+      [0, 'removed']
+    end
+
+    def restore_active_access(name)
+      dir = UG::Tools.tool_dir(@root, name)
+      st = lstat_or_nil(dir)
+      return [true, nil] unless st
+      unless protected_directory?(st, dir)
+        return [false, "the tool folder #{name} is not a protected folder"]
+      end
+      marker = UG::Tools.tool_state_path(@root, name)
+      mst = lstat_or_nil(marker)
+      if mst && (!mst.file? || mst.symlink?)
+        return [false, "the lifecycle file of #{name} is not a plain file"]
+      end
+      begin
+        File.chmod(0o755, dir)
+        File.unlink(marker) if mst
+      rescue SystemCallError => e
+        return [false, "cannot restore access for #{name}: #{e.message}"]
+      end
+      [true, nil]
     end
 
     def wish_dir_state(owner_uid)
@@ -548,6 +865,51 @@ module UG
       [:ok, begun, Digest::SHA256.hexdigest(bytes)]
     end
 
+    def owner_selection(owner_uid)
+      current = File.join(@root, 'config', 'current')
+      st = lstat_or_nil(current)
+      return @root_mode ? {} : nil unless st
+      return {} unless st.symlink?
+      target = begin
+        File.readlink(current)
+      rescue SystemCallError
+        return {}
+      end
+      return {} unless UG::Tools::COMMIT_RE.match?(target)
+      path = File.join(@root, 'owner', 'places', "#{target}.json")
+      mst = lstat_or_nil(path)
+      return {} unless mst
+      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
+             (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
+        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
+      end
+      raw = safe_read_plain(path, MAX_STATE)
+      return {} unless raw
+      doc = JSON.parse(raw)
+      return {} unless doc.is_a?(Hash) && doc['format'] == 1
+      return {} unless doc['tools'].is_a?(Array)
+      out = {}
+      doc['tools'].each do |item|
+        return {} unless item.is_a?(Hash) && UG::Tools.valid_name?(item['name']) &&
+                          item['version'].is_a?(String) && UG::Tools::VERSION_RE.match?(item['version'])
+        state = item.key?('state') ? item['state'] : 'active'
+        return {} unless state.is_a?(String) && UG::Tools::LIFECYCLE_STATES.include?(state)
+        return {} if out.key?(item['name'])
+        out[item['name']] = item.merge('state' => state)
+      end
+      out
+    rescue JSON::ParserError, SystemCallError
+      {}
+    end
+
+    def owner_selected?(selection, tool)
+      choice = selection[tool['name']]
+      return false unless choice.is_a?(Hash)
+      state = tool['state'].is_a?(String) ? tool['state'] : 'active'
+      return false if (@root_mode || choice.key?('request')) && choice['request'] != tool_digest(tool)
+      choice['version'] == tool['version'] && choice['state'] == state
+    end
+
     def run!
       if @root_mode
         check_root_paths_root_mode!
@@ -585,44 +947,83 @@ module UG
         end
         raw_state = parse_state
         exact = raw_state.is_a?(Hash) && raw_state['wish'] == key && raw_state['commit'] == commit
-        prior = raw_state.is_a?(Hash) && raw_state['tools'].is_a?(Array) ? raw_state['tools'] : []
         if exact
           state = raw_state
         else
+          # A new commit changes the result envelope, not an unchanged tool's retry clock.
+          prior = {}
+          raw_state['tools'].each { |entry| prior[entry['key']] = entry } if raw_state
           at0 = at_time(@now)
           state = { 'format' => 1, 'wish' => key, 'commit' => commit, 'at' => at0, 'state' => 'working', 'text' => '', 'tools' => [] }
           tools.each do |tool|
-            entry = prior.find { |t| t['key'] == tool_digest(tool) && t['exit'] == 0 }
-            next unless entry
-            state['tools'] << entry.dup
+            entry = prior[tool_digest(tool)]
+            state['tools'] << entry if entry
           end
         end
+        selection = owner_selection(owner_uid)
         ran_any = false
         tools.each do |tool|
-          decision = decide(state, tool, exact, prior)
-          next if decision == 'skip' || decision == 'wait' || decision == 'carry'
-          rc, text = run_installer(tool)
-          state = record(state, key, commit, tools, tool, rc, text)
+          entry = state['tools'].find { |t| t['name'] == tool['name'] && t['version'] == tool['version'] }
+          next unless due?(entry)
+          gate = recovery_gate(tool)
+          if gate
+            rc, text, detail = gate
+            state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
+          elsif selection && !owner_selected?(selection, tool)
+            rc = 2
+            text = 'not selected by owner'
+            detail = { 'stage' => 'check', 'error' => 'not-selected-by-owner',
+                       'action' => 'add the exact selection to tools.yml', 'retry' => 'none' }
+            state = record(state, key, commit, tools, tool, rc, text, detail: detail)
+          else
+            case UG::Tools.entry_state(tool)
+            when 'archived'
+              rc, text = apply_archive(tool)
+              state = record(state, key, commit, tools, tool, rc, text)
+            when 'absent'
+              rc, text = apply_absent(tool)
+              detail = rc == 2 ? { 'stage' => 'check', 'error' => 'tool-in-use',
+                                   'action' => 'stop the consumer first', 'retry' => 'none' } : nil
+              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
+            else
+              active = active_version(tool['name'])
+              choice = selection && selection[tool['name']]
+              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
+              next if stage_only && entry && entry['error'] == 'trial-required' && exact
+              rc, text, detail = run_installer(tool, stage_only: stage_only)
+              if rc.zero? && stage_only
+                rc = 2
+                text = "staged #{tool['name']}@#{tool['version']}; protect data and run the trial with ug-recover"
+                detail = { 'stage' => 'recovery', 'error' => 'trial-required',
+                           'action' => 'prepare, protect, try and accept with ug-recover', 'retry' => 'next-look' }
+                state = record(state, key, commit, tools, tool, rc, text, gate: true, detail: detail)
+                ran_any = true
+                next
+              end
+              if rc.zero?
+                ok, why = restore_active_access(tool['name'])
+                unless ok
+                  rc = 77
+                  text = why
+                end
+              end
+              state = record(state, key, commit, tools, tool, rc, text, detail: detail)
+            end
+          end
           ran_any = true
           printf "%s: %s %s exit %s%s\n", PROGRAM, tool['name'], tool['version'], rc, (text.empty? ? '' : ": #{text}")
         end
+        return if ran_any
         if exact
-          unless plain_result_ok?
-            if state && %w[working done].include?(state['state'].to_s)
-              at = state['at'].to_s.empty? ? at_time(@now) : state['at'].to_s
-              result = result_text(commit, at, state['state'], '', state['tools'], tools)
-              atomic_write(@result_file, result, 0o644)
-            end
-          end
-        elsif !ran_any
+          repair_result(state, tools) if %w[working done].include?(state['state'])
+        else
           at = at_time(@now)
           included = result_tools(state['tools'], tools)
           new_state = included.length >= tools.length ? 'done' : 'working'
           state['state'] = new_state
           state['at'] = at
           result = result_text(commit, at, new_state, '', state['tools'], tools)
-          atomic_write(@result_file, result, 0o644)
-          atomic_write(@state_file, state_text(key, commit, at, new_state, '', state['tools']), 0o600)
+          commit_result(state_text(key, commit, at, new_state, '', state['tools']), result)
         end
       ensure
         @temps.each do |t|

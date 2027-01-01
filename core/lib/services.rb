@@ -3,11 +3,15 @@ require 'json'
 require 'digest'
 require 'etc'
 require 'time'
+require 'date'
 require 'tmpdir'
 require 'timeout'
+require 'yaml'
+require 'shellwords'
+require 'securerandom'
 require_relative 'sync'
 require_relative 'links'
-require_relative 'guard'
+require_relative 'tools'
 
 module UG
   module Services
@@ -16,7 +20,7 @@ module UG
     VERSION_RE = /\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/.freeze
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
-    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit].freeze
+    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env missed].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
     LOG_PATH = '.local/state/underground/log.jsonl'.freeze
     STATE_DIR = '.local/state/underground/services'.freeze
@@ -25,12 +29,29 @@ module UG
     MAX_LIST = 200
     COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
 
+    # Only pass public facts and fixed messages, never the command's raw response.
+    def self.public_result(program, facts, message)
+      {
+        'format' => FORMAT, 'program' => program, 'state' => message ? 'attention' : 'ok',
+        'facts' => facts.map { |name, text| { 'name' => name, 'text' => text } },
+        'messages' => message ? [message] : []
+      }
+    end
+
     def self.invalid!(text)
       raise UG::Error.new(78, 'services-invalid', text, 'correct services.yml and run the sync again')
     end
 
     def self.unsafe!(text, action = 'fix what the message names; nothing was changed')
       raise UG::Error.new(77, 'services-unsafe', text, action)
+    end
+
+    def self.guard_class!
+      require_relative 'guard'
+      raise UG::Error.new(77, 'guard-missing', 'required guard is missing', 'run ug-setup') unless defined?(UG::Guard)
+      UG::Guard
+    rescue LoadError
+      raise UG::Error.new(77, 'guard-missing', 'required guard is missing', 'run ug-setup')
     end
 
     def self.owner_unsafe!(label, text)
@@ -149,6 +170,17 @@ module UG
         check_run!(run, as, owner_only, source, where)
         when_raw = raw['when']
         schedule = parse_when(when_raw, where)
+        missed = nil
+        if raw.key?('missed')
+          unless %w[every at].include?(schedule['kind'])
+            invalid!("#{where}: missed needs when every or at")
+          end
+          missed = raw['missed']
+          unless %w[skip coalesce].include?(missed)
+            invalid!("#{where}: missed must be skip or coalesce")
+          end
+        end
+        missed = 'skip' if missed.nil? && %w[every at].include?(schedule['kind'])
         requires = nil
         if raw.key?('requires_tool')
           requires = parse_requires(raw['requires_tool'], tools, where)
@@ -188,7 +220,22 @@ module UG
           end
         end
         limit = parse_limit(raw.key?('limit') ? raw['limit'] : (schedule['kind'] == 'always' ? 'none' : '30m'), where)
-        out << {
+        env = nil
+        if raw.key?('env')
+          env_raw = raw['env']
+          unless env_raw.is_a?(Hash) && env_raw.length <= 100
+            invalid!("#{where}: env must be a map of at most 100 environment variables")
+          end
+          env = {}
+          env_raw.each do |key, value|
+            unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
+                   value.is_a?(String) && PRINTABLE_RE =~ value && value.length <= 500
+              invalid!("#{where}: env entries must be short text without control characters")
+            end
+            env[key] = value
+          end
+        end
+        entry = {
           'name' => name,
           'run' => run,
           'as' => as,
@@ -202,6 +249,9 @@ module UG
           'allowed_args' => allowed,
           'limit' => limit
         }
+        entry['missed'] = missed if missed
+        entry['env'] = env if env
+        out << entry
       end
       out
     end
@@ -397,6 +447,18 @@ module UG
       text.to_s.gsub('&', '&amp;').gsub('<', '&lt;').gsub('>', '&gt;').gsub('"', '&quot;').gsub("'", '&apos;')
     end
 
+    def self.service_definition_digest(entry, job_digest = nil)
+      return nil unless entry.is_a?(Hash)
+      fields = %w[name run as when when_kind interval calendar requires route upstream allowed_args limit env missed]
+      data = fields.map { |key| [key, entry[key]] }.reject { |_key, value| value.nil? }
+      payload = if job_digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job_digest)
+                  { 'definition' => data, 'job' => job_digest }
+                else
+                  data
+                end
+      Digest::SHA256.hexdigest(JSON.generate(payload))
+    end
+
     def self.job_digest(spec, root = nil)
       tools = {}
       if root.is_a?(String) && spec['argv'].is_a?(Array)
@@ -419,6 +481,7 @@ module UG
         'allowed_args' => spec['allowed_args'], 'requires' => requires, 'log' => spec['log'],
         'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
+      data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
     end
 
@@ -460,7 +523,7 @@ module UG
       elsif kind == 'at'
         cal = spec['calendar'] || [0, 0]
         line << '  <key>RunAtLoad</key>'
-        line << '  <false/>'
+        line << '  <true/>'
         line << '  <key>StartCalendarInterval</key>'
         line << '  <dict>'
         line << '    <key>Hour</key>'
@@ -496,6 +559,28 @@ module UG
       iso(Time.now)
     end
 
+    def self.clear_runner_crash_fields(home, name)
+      return false unless home.is_a?(String) && NAME_RE.match?(name.to_s)
+      path = File.join(home, STATE_DIR, "#{name}.json")
+      st = lstat(path)
+      return false unless st && st.file? && !st.symlink? && st.size <= 65_536 &&
+                         st.uid == Process.uid && (st.mode & 0o022) == 0
+      raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+      return false unless raw && raw.bytesize <= 65_536
+      doc = JSON.parse(raw)
+      return false unless doc.is_a?(Hash) && (doc['name'].nil? || doc['name'] == name)
+      changed = false
+      %w[crash_loop unready cause restart_after rapid_exits failures
+         schedule next_run missed missed_total missed_policy].each do |key|
+        changed = true if doc.key?(key)
+        doc.delete(key)
+      end
+      atomic_write(path, JSON.generate(doc) + "\n", 0o600) if changed
+      changed
+    rescue StandardError
+      false
+    end
+
     def self.atomic_write(path, bytes, mode)
       dir = File.dirname(path)
       tmp = File.join(dir, ".ug-svc-#{Process.pid}-#{rand(1_000_000)}")
@@ -524,6 +609,20 @@ module UG
       nil
     end
 
+    def self.observe_intent(saved, home, name)
+      return saved unless saved.is_a?(Hash) && saved['pending'].is_a?(Hash)
+      path = File.join(home, STATE_DIR, "#{name}.lock")
+      return saved unless lstat(path)&.file?
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |lock|
+        return saved if lock.flock(File::LOCK_SH | File::LOCK_NB)
+        saved.delete('pending')
+        saved['in_progress'] = true
+      end
+      saved
+    rescue SystemCallError
+      saved
+    end
+
     def self.append_log(path, block, level, text, run = '0')
       dir = File.dirname(path)
       FileUtils.mkdir_p(dir, mode: 0o700)
@@ -541,12 +640,31 @@ module UG
     end
 
     def self.installed_version(root, name)
-      path = File.join(root, 'tools', name, 'current')
+      return nil unless root.is_a?(String) && root.start_with?('/') && name.is_a?(String) && NAME_RE =~ name
+      root_st = lstat(root)
+      return nil unless root_st && root_st.directory? && !root_st.symlink? &&
+                        (root_st.uid == 0 || root_st.uid == Process.uid) && (root_st.mode & 0o022) == 0
+      tools_path = File.join(root, 'tools')
+      tools_st = lstat(tools_path)
+      return nil unless tools_st && tools_st.directory? && !tools_st.symlink? &&
+                        (tools_st.uid == 0 || tools_st.uid == Process.uid) && (tools_st.mode & 0o022) == 0
+      name_path = File.join(tools_path, name)
+      name_st = lstat(name_path)
+      return nil unless name_st && name_st.directory? && !name_st.symlink? &&
+                        (name_st.uid == 0 || name_st.uid == Process.uid) && (name_st.mode & 0o022) == 0
+      UG::Tools.check_mixed_layout!(name_path, name, 'tools-unsafe')
+      path = File.join(name_path, 'current')
       st = lstat(path)
       return nil unless st && st.symlink?
       target = File.readlink(path)
-      base = File.basename(target.sub(%r{/+\z}, ''))
-      VERSION_RE =~ base ? base : nil
+      return nil unless target == File.basename(target) && VERSION_RE =~ target && !%w[latest current].include?(target)
+      dir = File.join(name_path, target)
+      dst = lstat(dir)
+      return nil unless dst && dst.directory? && !dst.symlink? &&
+                        (dst.uid == 0 || dst.uid == Process.uid) && (dst.mode & 0o022) == 0
+      target
+    rescue UG::Error
+      raise
     rescue StandardError
       nil
     end
@@ -563,6 +681,77 @@ module UG
       nil
     end
 
+    class Confinement
+      SANDBOX = '/usr/bin/sandbox-exec'.freeze
+
+      def self.sandbox_path
+        SANDBOX
+      end
+
+      def self.check_sandbox!(path = sandbox_path)
+        st = Services.lstat(path)
+        ok = st && st.file? && !st.symlink? && (st.mode & 0o022) == 0 && File.executable?(path)
+        unless ok
+          raise UG::Error.new(77, 'service-confinement',
+                              'service confinement is not available on this system',
+                              'use a supported macOS system or switch the service off')
+        end
+        path
+      end
+
+      def self.quote(value)
+        unless value.is_a?(String) && PRINTABLE_RE =~ value
+          raise UG::Error.new(77, 'service-confinement',
+                              'the service confinement path is invalid',
+                              'fix the writable path declaration and run ug-sync')
+        end
+        '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
+      end
+
+      def self.profile(home, roots)
+        real_home = begin
+          File.realpath(home)
+        rescue SystemCallError
+          home
+        end
+        paths = []
+        Array(roots).each do |rel|
+          [File.join(home, rel), File.join(real_home, rel)].each do |path|
+            paths << path unless paths.include?(path)
+          end
+        end
+        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
+                 '  (literal "/dev/null")']
+        paths.each { |path| lines << "  (subpath #{quote(path)})" }
+        lines << ')'
+        lines.join("\n") + "\n"
+      end
+
+      def self.redirect_env(home, layout, tool)
+        env = {}
+        return env if tool.nil?
+        state_root = Array(layout['state']).find do |path|
+          path.is_a?(String) && path.start_with?(".local/state/ug-data/#{tool}/")
+        end
+        cache_root = Array(layout['cache']).find do |path|
+          path.is_a?(String) && path.start_with?(".cache/ug-data/#{tool}/")
+        end
+        if state_root
+          env['HOME'] = File.join(home, state_root)
+        end
+        if cache_root
+          env['XDG_CACHE_HOME'] = File.join(home, cache_root)
+        end
+        tmp_root = cache_root || state_root
+        if tmp_root
+          tmp = File.join(home, tmp_root)
+          env['TMPDIR'] = tmp
+          env['TMP'] = tmp
+        end
+        env
+      end
+    end
+
     class Engine
       def initialize(config, data, store)
         @config = config.is_a?(Hash) ? config : {}
@@ -573,6 +762,7 @@ module UG
         @data = data.to_s
         @store = store.to_s
         @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
+        UG.validate_proxy_port!(@proxy_port)
       end
 
       attr_reader :root, :data, :store, :owner, :agent
@@ -580,6 +770,13 @@ module UG
       def owner_home
         pw = Etc.getpwnam(@owner)
         pw && pw.dir.is_a?(String) ? pw.dir : nil
+      rescue StandardError
+        nil
+      end
+
+      def owner_uid
+        pw = Etc.getpwnam(@owner)
+        pw && pw.uid.is_a?(Integer) ? pw.uid : nil
       rescue StandardError
         nil
       end
@@ -616,8 +813,8 @@ module UG
       APPLIED_FIELDS = %w[format commit jobs routes].freeze
       ROUTE_FIELDS = %w[name path upstream port].freeze
       JOB_FIELDS = %w[
-        name as when_kind when interval calendar argv paths limit
-        allowed_args requires route upstream log commit enabled held error job_digest
+        name as when_kind when interval calendar argv paths limit missed
+        allowed_args requires route upstream log commit enabled held error job_digest tool_versions env
       ].freeze
 
       def load_state!
@@ -682,9 +879,20 @@ module UG
                when 'paths'
                  value.is_a?(Array) && value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x }
                when 'limit' then value.nil? || (value.is_a?(Integer) && value.between?(1, Services::MAX_LIMIT))
+               when 'missed' then value.nil? || %w[skip coalesce].include?(value)
                when 'allowed_args'
                  value.is_a?(Array) &&
                    value.all? { |x| x.is_a?(String) && Services::PRINTABLE_RE =~ x && x.length.between?(1, 200) }
+               when 'tool_versions'
+                 value.is_a?(Hash) && value.all? do |tool, version|
+                   UG::Tools.valid_name?(tool) && version.is_a?(String) && VERSION_RE.match?(version) &&
+                     !%w[latest current].include?(version.downcase)
+                 end
+               when 'env'
+                 value.is_a?(Hash) && value.length <= 100 && value.all? do |var, text|
+                   var.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(var) &&
+                     text.is_a?(String) && PRINTABLE_RE.match?(text) && text.length <= 500
+                 end
                when 'requires'
                  value.nil? ||
                    (value.is_a?(Hash) &&
@@ -746,16 +954,16 @@ module UG
         doc
       end
 
-      def apply(commit: nil, check: false, lock: true)
+      def apply(commit: nil, check: false, lock: true, &before_routes)
         if lock && !check
           File.open(File.join(@data, 'services.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0o600) do |f|
             unless f.flock(File::LOCK_EX | File::LOCK_NB)
               raise UG::Error.new(75, 'services-busy', 'another service update is running', 'try again later')
             end
-            return apply_inner(commit: commit, check: check)
+            return apply_inner(commit: commit, check: check, &before_routes)
           end
         end
-        apply_inner(commit: commit, check: check)
+        apply_inner(commit: commit, check: check, &before_routes)
       end
 
       def apply_inner(commit:, check:)
@@ -774,10 +982,8 @@ module UG
           next if prior && prior['as'] != entry['as']
           kept << name
         end.sort
-        if kept_enabled != enabled
-          set_enabled(kept_enabled) unless check
-          enabled = kept_enabled
-        end
+        enabled_changed = kept_enabled != enabled
+        enabled = kept_enabled
         owner_home = owner_home()
         agent_home = agent_home()
         if !check && !entries.empty? && (owner_home.nil? || agent_home.nil?)
@@ -835,6 +1041,32 @@ module UG
           states[name] = { 'state' => 'on', 'when' => spec['when_kind'] }
         end
         runtime = build_runtime(commit, entries, desired, enabled, manifest, owner_home, agent_home, held)
+        route_plan_data = nil
+        route_state = nil
+        unless check
+          route_plan_data = plan_routes(desired, error_names, prev_applied['routes'])
+          route_state = initial_route_state(route_plan_data)
+          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
+          withdraw_routes(route_plan_data, initial_keys, route_state)
+          unless route_state['failed'].empty?
+            abort_routes = route_result(route_plan_data, route_state, {}, route_plan_data['previous'].keys, false)
+            unless route_state['withdrawn'].empty?
+              abort_commit = prev_applied['commit'].is_a?(String) && Services::COMMIT_RE =~ prev_applied['commit'] ? prev_applied['commit'] : commit
+              abort_doc = {
+                'format' => FORMAT, 'commit' => abort_commit,
+                'jobs' => prev_applied['jobs'], 'routes' => abort_routes
+              }
+              Services.atomic_write(applied_path, JSON.generate(abort_doc) + "\n", 0o600)
+            end
+            return {
+              'facts' => facts.sort_by { |f| f['name'] }, 'problems' => problems + route_state['problems'],
+              'held' => held.uniq.sort, 'states' => states, 'routes' => abort_routes
+            }
+          end
+        end
+        if enabled_changed
+          set_enabled(kept_enabled) unless check
+        end
         unless check
           write_runtime_manifests(runtime, owner_home, agent_home)
           owner_jobs = desired.select { |_n, s| s['as'] == 'owner' && s['when_kind'] != 'on_call' }
@@ -874,10 +1106,21 @@ module UG
             end
             states[name] = { 'state' => 'error', 'text' => text }
           end
-          status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names)
+          status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names, facts)
           problems.concat(status_problems)
-          routes, route_problems = apply_routes(desired, error_names, prev_applied['routes'])
-          problems.concat(route_problems)
+          final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
+          final_removed = route_plan_data['previous'].keys.reject { |k| final_new_by_key.key?(k) }.sort
+          extra_keys = final_removed.reject do |k|
+            route_plan_data['removed'].include?(k) || route_plan_data['changed'].include?(k) ||
+              route_state['withdrawn'].key?(k) || route_state['failed'].key?(k)
+          end
+          withdraw_routes(route_plan_data, extra_keys, route_state) unless extra_keys.empty?
+          if block_given? && !yield(desired, states)
+            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, false)
+          else
+            routes = route_result(route_plan_data, route_state, final_new_by_key, final_removed, true)
+          end
+          problems.concat(route_state['problems'])
           applied = {
             'format' => FORMAT, 'commit' => commit, 'jobs' => desired.merge(retained), 'routes' => routes
           }
@@ -913,6 +1156,18 @@ module UG
           'log' => File.join(home, STATE_DIR, "#{name}.log"),
           'commit' => commit, 'enabled' => true, 'held' => false
         }
+        if %w[every at].include?(entry['when_kind'])
+          spec['missed'] = %w[skip coalesce].include?(entry['missed']) ? entry['missed'] : 'skip'
+        end
+        spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
+        versions = {}
+        argv.each do |arg|
+          next unless arg.start_with?(File.join(@root, 'tools') + '/')
+          name = arg.delete_prefix(File.join(@root, 'tools') + '/').split('/', 2).first
+          versions[name] ||= Services.installed_version(@root, name)
+          return { 'error' => 'the selected tool is missing' } unless versions[name]
+        end
+        spec['tool_versions'] = versions unless versions.empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
       end
@@ -994,6 +1249,20 @@ module UG
             'route' => built['route'], 'upstream' => built['upstream'],
             'commit' => built['commit'] || commit
           }
+          item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
+          item['tool_versions'] = built['tool_versions'] if built['tool_versions']
+          if %w[every at].include?(built['when_kind'])
+            item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
+          end
+          job_digest = nil
+          if built['when_kind'] == 'always'
+            job_digest = built['job_digest']
+            unless job_digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job_digest)
+              job_digest = Services.job_digest(built, @root) if built['argv'].is_a?(Array) && !built['argv'].empty?
+            end
+            item['job_digest'] = job_digest if job_digest
+          end
+          item['definition_digest'] = Services.service_definition_digest(entry, job_digest)
           item['error'] = built['error'] if built['error']
           if built['as'] == 'agent'
             agent_services << item
@@ -1005,6 +1274,10 @@ module UG
           'format' => FORMAT, 'commit' => commit,
           'account' => { 'name' => @agent, 'owner' => @owner, 'folder' => @root }
         }
+        if manifest.is_a?(Hash) && manifest['writable'].is_a?(Hash) && !manifest['writable'].empty?
+          meta['writable'] = manifest['writable']
+          meta['protected'] = manifest['protected'].is_a?(Array) ? manifest['protected'] : []
+        end
         owner = meta.merge('services' => owner_services + agent_services)
         agent = meta.merge('services' => agent_services)
         [owner, agent]
@@ -1043,18 +1316,29 @@ module UG
 
         def parse(text)
           out = { 'loaded' => true, 'pid' => nil, 'state' => nil, 'runs' => nil, 'last_exit' => nil }
+          recognized = false
           text.to_s.each_line do |line|
             if (m = /\A\s*state = (\S+)/.match(line))
               out['state'] = m[1]
+              recognized = true
             elsif (m = /\A\s*pid = ([0-9]+)/.match(line))
               out['pid'] = m[1].to_i
+              recognized = true
             elsif (m = /\A\s*runs = ([0-9]+)/.match(line))
               out['runs'] = m[1].to_i
+              recognized = true
             elsif (m = /\A\s*last exit (?:code|status) = ([0-9]+)/.match(line))
               out['last_exit'] = m[1].to_i
+              recognized = true
+            elsif (m = /\A\s*path = (.+?)\s*\z/.match(line))
+              out['path'] = m[1]
+              recognized = true
+            elsif (m = /\A\s*program = (.+?)\s*\z/.match(line))
+              out['program'] = m[1]
+              recognized = true
             end
           end
-          out
+          recognized ? out : missing(nil)
         end
 
         def missing(loaded)
@@ -1125,6 +1409,42 @@ module UG
             value = item[key]
             out[key] = value if value.is_a?(String) && value.length <= 64 && Services::PRINTABLE_RE =~ value
           end
+          %w[missed missed_total].each do |key|
+            out[key] = item[key] if item[key].is_a?(Integer)
+          end
+          %w[missed_policy next_run restart_after cause].each do |key|
+            value = item[key]
+            out[key] = value if value.is_a?(String) && value.length <= 128 && Services::PRINTABLE_RE =~ value
+          end
+          %w[last_confirmed next_action].each do |key|
+            value = item[key]
+            out[key] = value if value.is_a?(String) && value.length <= 200 && Services::PRINTABLE_RE =~ value
+          end
+          %w[attempts rapid_exits].each do |key|
+            out[key] = item[key] if item[key].is_a?(Integer)
+          end
+          out['crash_loop'] = item['crash_loop'] == true if item.key?('crash_loop')
+          out['unready'] = item['unready'] == true if item.key?('unready')
+          pending = clean_pending(item['pending'])
+          out['pending'] = pending if pending
+          out['completed'] = item['completed'] == true if item.key?('completed')
+          out['in_progress'] = true if item['in_progress'] == true && !pending
+          out
+        end
+
+        def clean_pending(value)
+          return nil unless value.is_a?(Hash)
+          out = { 'state' => 'uncertain', 'next' => 'reconcile receiver evidence before retrying' }
+          effect = value['effect']
+          out['effect'] = effect if effect.is_a?(String) && effect.length <= 200 && Services::PRINTABLE_RE =~ effect
+          out['attempt'] = value['attempt'] if value['attempt'].is_a?(Integer)
+          started = value['started']
+          out['started'] = started if started.is_a?(String) && started.length <= 64 && Services::PRINTABLE_RE =~ started
+          reason = value['reason']
+          if %w[timeout signal].include?(reason)
+            out['reason'] = reason
+            out['exit'] = value['exit'] if value['exit'].is_a?(Integer)
+          end
           out
         end
 
@@ -1143,6 +1463,39 @@ module UG
           start_pid = saved['start_pid']
           info['start_pid'] = start_pid if start_pid.is_a?(Integer) && start_pid > 0
           info['timeout'] = saved['timeout'] == true
+          %w[missed missed_total].each do |key|
+            info[key] = saved[key] if saved[key].is_a?(Integer)
+          end
+          %w[missed_policy next_run restart_after cause].each do |key|
+            value = saved[key]
+            info[key] = value if value.is_a?(String) && value.length <= 128 && Services::PRINTABLE_RE =~ value
+          end
+          %w[attempts rapid_exits].each do |key|
+            info[key] = saved[key] if saved[key].is_a?(Integer)
+          end
+          info['crash_loop'] = saved['crash_loop'] == true if saved.key?('crash_loop')
+          info['unready'] = saved['unready'] == true if saved.key?('unready')
+          pending = clean_pending(saved['pending'])
+          if saved['last_end'].is_a?(String) && !saved['last_end'].empty?
+            exit_text = saved['last_exit'].is_a?(Integer) ? "exit #{saved['last_exit']}" : 'result unknown'
+            info['last_confirmed'] = "#{exit_text} at #{saved['last_end']}"
+          elsif pending
+            info['last_confirmed'] = 'none'
+          end
+          if saved['in_progress'] == true && !pending
+            info['in_progress'] = true
+            info['completed'] = false
+          elsif pending
+            info['pending'] = pending
+            info['completed'] = false
+            info['next_action'] = 'reconcile receiver evidence before retrying'
+          else
+            info.delete('pending')
+            info['completed'] = true if saved['last_end'].is_a?(String)
+            if saved['crash_loop'] == true || saved['unready'] == true
+              info['next_action'] = 'stop restarting, inspect the crash cause and repair before retrying'
+            end
+          end
           info
         end
 
@@ -1209,6 +1562,38 @@ module UG
           nil
         end
 
+        def ownership_shared!
+          raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
+        end
+
+        def managed_plist_content?(content, name, root, home)
+          return false unless content.is_a?(String)
+          label = "#{Services::LABEL_PREFIX}#{name}"
+          args = Services.plist_args(name, root)
+          [
+            "<key>Label</key>\n  <string>#{Services.xml_escape(label)}</string>",
+            "<key>LimitLoadToSessionType</key>\n  <string>Background</string>",
+            "<key>WorkingDirectory</key>\n  <string>#{Services.xml_escape(home)}</string>"
+          ].all? { |needle| content.include?(needle) } &&
+            args.all? { |arg| content.include?("<string>#{Services.xml_escape(arg)}</string>") }
+        end
+
+        def managed_plist_file?(path, name, root, home)
+          st = begin
+            Services.lstat(path)
+          rescue StandardError
+            nil
+          end
+          return false unless st && st.file? && !st.symlink?
+          raw = begin
+            File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(1_048_577) }
+          rescue StandardError
+            nil
+          end
+          raw.is_a?(String) && raw.bytesize <= 1_048_576 &&
+            managed_plist_content?(raw, name, root, home)
+        end
+
         def reconcile(jobs, home, uid, root, plist_error)
           dir = prepare_launch_dir!(home, uid)
           results = {}
@@ -1226,6 +1611,11 @@ module UG
             end
           rescue SystemCallError
             raise Unsafe.new('the LaunchAgents folder is not safe')
+          end
+          existing.each do |name|
+            next unless Services::NAME_RE =~ name
+            path = File.join(dir, "#{Services::LABEL_PREFIX}#{name}.plist")
+            ownership_shared! unless managed_plist_file?(path, name, root, home)
           end
           bootout_deadline = nil
           (existing - desired_names).sort.each do |name|
@@ -1250,6 +1640,7 @@ module UG
               results[name] = { 'state' => 'error', 'text' => 'the service plist could not be removed' }
               next
             end
+            Services.clear_runner_crash_fields(home, name)
           end
           desired_names.sort.each do |name|
             spec = jobs[name]
@@ -1262,12 +1653,24 @@ module UG
                 next
               end
               old_bytes = old ? File.open(path, 'rb') { |f| f.read } : nil
-              current = state(uid, name)
-              if current == :error
+              if old_bytes && !managed_plist_content?(old_bytes, name, root, home)
+                ownership_shared!
+              end
+              info = self.info(uid, name)
+              if info['loaded'].nil?
                 results[name] = { 'state' => 'error', 'text' => 'the launchd state could not be read' }
                 next
               end
-              loaded = current == :loaded
+              loaded = info['loaded'] == true
+              if loaded
+                if info['path'].is_a?(String) && !info['path'].empty?
+                  ownership_shared! unless File.expand_path(info['path']) == File.expand_path(path)
+                end
+                if info['program'].is_a?(String) && !info['program'].empty?
+                  ownership_shared! unless info['program'] == '/usr/bin/ruby'
+                end
+                ownership_shared! if old_bytes.nil?
+              end
               if old_bytes == content && loaded
                 results[name] = { 'state' => 'ok', 'text' => 'unchanged' }
                 next
@@ -1305,10 +1708,12 @@ module UG
                   next
                 end
                 results[name] = { 'state' => 'ok', 'text' => 'loaded' }
+              rescue UG::Error
+                raise
               rescue StandardError
                 results[name] = { 'state' => 'error', 'text' => 'the service could not be written safely' }
               end
-            rescue Unsafe
+            rescue Unsafe, UG::Error
               raise
             rescue StandardError
               results[name] = { 'state' => 'error', 'text' => 'the service could not be written safely' }
@@ -1335,7 +1740,11 @@ module UG
       end
 
       def reconcile_owner(jobs, home)
-        Launchd.reconcile(jobs, home, Process.uid, @root, 'the service plist is not a plain owner file')
+        uid = owner_uid
+        unless uid && Process.uid == uid
+          raise UG::Error.new(77, 'services-unsafe', 'the service owner account does not match this process', 'run ug-sync as the account owner')
+        end
+        Launchd.reconcile(jobs, home, uid, @root, 'the service plist is not a plain owner file')
       rescue Launchd::Unsafe => e
         raise UG::Error.new(77, 'services-unsafe', e.message, 'check the home folder modes')
       end
@@ -1366,6 +1775,11 @@ module UG
         end
         valid = code == 0 && data.is_a?(Hash) && data['format'] == FORMAT && data['ok'] == true && data['jobs'].is_a?(Hash)
         unless valid
+          if data.is_a?(Hash) && data['reason'] == 'job_ownership'
+            message = data['message'].is_a?(String) && !data['message'].empty? ? data['message'] : 'job ownership shared'
+            action = data['action'].is_a?(String) && !data['action'].empty? ? data['action'] : 'separate managed and agent jobs'
+            raise UG::Error.new(77, 'job_ownership', message, action)
+          end
           jobs.each_key { |name| results[name] = { 'state' => 'error', 'text' => 'the agent receiver gave an unexpected answer' } }
           results['@agent'] = { 'state' => 'error', 'text' => 'the agent receiver gave an unexpected answer' }
           return results
@@ -1407,19 +1821,84 @@ module UG
         nil
       end
 
-      def collect_job_problems(desired, prev_jobs, owner_home, agent_home, known = {})
+      def owner_saved_state(home, name, uid)
+        return [nil, false] if home.nil?
+        path = File.join(home, STATE_DIR, "#{name}.json")
+        st = Services.lstat(path)
+        return [nil, false] unless st
+        bad = st.symlink? || !st.file? || st.uid != uid || (st.mode & 0o022) != 0 || st.size > 65_536
+        return [nil, true] if bad
+        raw = begin
+          File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+        rescue StandardError
+          nil
+        end
+        return [nil, true] unless raw && raw.bytesize <= 65_536
+        doc = begin
+          JSON.parse(raw)
+        rescue JSON::ParserError
+          nil
+        end
+        return [nil, true] unless doc.is_a?(Hash)
+        return [nil, true] unless doc['format'] == FORMAT && doc['name'] == name
+        [Services.observe_intent(doc, home, name), false]
+      end
+
+      def append_status_facts(name, info, facts)
+        return unless facts.is_a?(Array) && info.is_a?(Hash)
+        if info['missed'].is_a?(Integer) && info['next_run'].is_a?(String) && !info['next_run'].empty?
+          facts << { 'name' => "service #{name} missed slots", 'text' => info['missed'].to_s }
+          facts << { 'name' => "service #{name} next run", 'text' => info['next_run'] }
+        end
+        if info['in_progress']
+          facts << { 'name' => "service #{name} completion", 'text' => 'in progress' }
+        end
+        pending = info['pending']
+        if pending.is_a?(Hash)
+          last = if info['last_confirmed'].is_a?(String) && !info['last_confirmed'].empty?
+                   info['last_confirmed']
+                 elsif info['last_end'].is_a?(String) && !info['last_end'].empty?
+                   exit_text = info['last_exit'].is_a?(Integer) ? "exit #{info['last_exit']}" : 'result unknown'
+                   "#{exit_text} at #{info['last_end']}"
+                 else
+                   'none'
+                 end
+          effect = pending['effect'].is_a?(String) && !pending['effect'].empty? ? pending['effect'] : "service #{name}"
+          facts << { 'name' => "service #{name} last confirmed result", 'text' => last }
+          facts << { 'name' => "service #{name} uncertain effect", 'text' => effect }
+          facts << { 'name' => "service #{name} attempts", 'text' => (info['attempts'].is_a?(Integer) ? info['attempts'] : 1).to_s }
+          facts << { 'name' => "service #{name} next action", 'text' => 'reconcile receiver evidence before retrying' }
+          facts << { 'name' => "service #{name} completion", 'text' => 'pending' }
+        end
+        if info['unready'] == true || info['crash_loop'] == true
+          cause = info['cause'].is_a?(String) && !info['cause'].empty? ? info['cause'] : 'crash loop: restarts stopped'
+          facts << { 'name' => "service #{name} unready", 'text' => cause }
+          facts << { 'name' => "service #{name} attempts", 'text' => info['attempts'].to_s } if !pending.is_a?(Hash) && info['attempts'].is_a?(Integer)
+          facts << { 'name' => "service #{name} next action", 'text' => 'stop restarting, inspect the crash cause and repair before retrying' }
+        end
+      end
+
+      def collect_job_problems(desired, prev_jobs, owner_home, agent_home, known = {}, facts = nil)
         problems = []
-        uid = Process.uid
-        agent_names = desired.select { |_n, s| s['as'] == 'agent' && s['when_kind'] != 'on_call' }.keys.sort
+        uid = owner_uid
+        agent_names = desired.select { |_n, s| s['as'] == 'agent' }.keys.sort
         agent_info = agent_names.empty? ? nil : agent_status(agent_names, agent_home)
         desired.keys.sort.each do |name|
           spec = desired[name]
-          next if spec['when_kind'] == 'on_call'
+          on_call = spec['when_kind'] == 'on_call'
           next if known.is_a?(Hash) && known[name] == true
           info = nil
           if spec['as'] == 'owner'
-            info = Launchd.info(uid, name)
-            saved = Services.read_json(File.join(owner_home, STATE_DIR, "#{name}.json"), 65_536)
+            unless uid && Process.uid == uid
+              problems << service_problem(name, 'its status could not be read')
+              next
+            end
+            info = on_call ? {} : Launchd.clean_status(Launchd.info(uid, name))
+            saved, saved_bad = owner_saved_state(owner_home, name, uid)
+            if saved_bad
+              problems << service_problem(name, 'its status could not be read')
+              next
+            end
             Launchd.with_saved(info, saved, false)
           elsif agent_info.is_a?(Hash)
             info = agent_info[name]
@@ -1428,7 +1907,14 @@ module UG
             problems << service_problem(name, 'its status could not be read')
             next
           end
-          if info['start_failed'] == true
+          append_status_facts(name, info, facts)
+          if info['pending'].is_a?(Hash)
+            problems << service_problem(name, 'effect uncertain; reconcile receiver evidence before retrying')
+          elsif on_call
+            next
+          elsif info['crash_loop'] == true || info['unready'] == true
+            problems << service_problem(name, 'crash loop: restarts stopped; inspect the crash cause and repair before retrying')
+          elsif info['start_failed'] == true
             problems << service_problem(name, 'the program could not start')
           elsif info['timeout'] == true
             problems << service_problem(name, 'it timed out')
@@ -1443,9 +1929,8 @@ module UG
         problems
       end
 
-      def apply_routes(desired, excluded = {}, previous_routes = nil)
+      def plan_routes(desired, excluded, previous_routes)
         declared = []
-        routes = []
         problems = []
         desired.each do |name, spec|
           next if excluded.is_a?(Hash) && excluded[name] == true
@@ -1457,6 +1942,7 @@ module UG
           declared << { 'name' => name, 'path' => spec['route'], 'upstream' => spec['upstream'] }
         end
         bin = Services.find_in_path('tailscale', ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale'])
+        routes = []
         if @proxy_port.is_a?(Integer)
           routes = declared.map { |r| r.merge('port' => @proxy_port) }
         else
@@ -1476,44 +1962,48 @@ module UG
         new_by_key = {}
         routes.each { |r| new_by_key[[r['port'], r['path']]] = r }
         removed = previous.keys.reject { |k| new_by_key.key?(k) }.sort
-        applied = {}
-        set_keys = []
+        changed = []
         routes.each do |route|
           key = [route['port'], route['path']]
           old = previous[key]
-          if old && old['upstream'] == route['upstream'] && old['name'] == route['name']
-            applied[key] = route
-          else
-            set_keys << key
-          end
+          changed << key unless old && old['upstream'] == route['upstream'] && old['name'] == route['name']
         end
-        return [[], problems] if routes.empty? && previous.empty?
-        current = previous.dup
-        unless applied.empty?
-          state, conflict = route_port_check(bin, @proxy_port, current)
-          applied.each do |key, route|
-            if conflict
-              problems << route_problem(route['name'], conflict)
-            elsif !route_handler_at(state, route['path'])
-              # An off command can succeed before its status check fails.
-              set_keys << key
-            end
+        {
+          'bin' => bin, 'routes' => routes, 'problems' => problems, 'previous' => previous,
+          'new_by_key' => new_by_key, 'removed' => removed, 'changed' => changed
+        }
+      end
+
+      def initial_route_state(plan)
+        {
+          'current' => plan['previous'].dup, 'withdrawn' => {}, 'failed' => {},
+          'problems' => plan['problems'].dup
+        }
+      end
+
+      def withdraw_routes(plan, keys, state)
+        bin = plan['bin']
+        keys.each do |key|
+          next if state['withdrawn'].key?(key) || state['failed'].key?(key)
+          old = plan['previous'][key]
+          next unless old
+          fail = lambda do |text|
+            state['failed'][key] = old
+            state['problems'] << route_problem(old['name'], text)
           end
-        end
-        removed.each do |key|
-          old = previous[key]
-          fail = lambda { |text| route_error(problems, applied, key, old['name'], text, old) }
           if bin.nil?
             fail.call("the route #{old['path']} could not be removed")
             next
           end
-          state, conflict = route_port_check(bin, key[0], current)
+          current = state['current']
+          checked, conflict = route_port_check(bin, key[0], current)
           if conflict
             fail.call(conflict)
             next
           end
-          unless route_handler_at(state, key[1])
+          unless route_handler_at(checked, key[1])
             current.delete(key)
+            state['withdrawn'][key] = old
             next
           end
           unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
@@ -1530,30 +2020,81 @@ module UG
             next
           end
           current.delete(key)
+          state['withdrawn'][key] = old
           conflict = route_port_conflict(post, key[0], current.select { |k, _r| k[0] == key[0] }.values)
-          problems << route_problem(old['name'], conflict) if conflict
+          state['problems'] << route_problem(old['name'], conflict) if conflict
         end
-        set_keys.each do |key|
-          route = new_by_key[key]
-          old = previous[key]
-          fail = lambda { |text| route_error(problems, applied, key, route['name'], text, old) }
-          if bin.nil?
-            fail.call('the tailscale command was not found')
+      end
+
+      def route_result(plan, state, new_by_key, removed, apply_sets)
+        applied = {}
+        set_keys = []
+        kept_keys = []
+        new_by_key.each do |key, route|
+          old = plan['previous'][key]
+          if state['failed'].key?(key)
+            applied[key] = old if old
             next
           end
-          state, conflict = route_port_check(bin, route['port'], current)
+          if !state['withdrawn'].key?(key) && old && old['upstream'] == route['upstream'] &&
+             old['name'] == route['name'] && state['current'].key?(key)
+            applied[key] = route
+            kept_keys << key
+          else
+            set_keys << key
+          end
+        end
+        removed.each do |key|
+          old = plan['previous'][key]
+          next unless old
+          next if state['withdrawn'].key?(key) && !state['failed'].key?(key)
+          applied[key] = old if state['failed'].key?(key) || state['current'].key?(key)
+        end
+        unless kept_keys.empty?
+          checked, conflict = route_port_check(plan['bin'], @proxy_port, state['current'])
+          kept_keys.each do |key|
+            route = new_by_key[key]
+            if conflict
+              state['problems'] << route_problem(route['name'], conflict)
+            elsif !route_handler_at(checked, route['path'])
+              # An off command can succeed before its status check fails.
+              set_keys << key
+            end
+          end
+        end
+        apply_route_sets(plan, state, new_by_key, set_keys, applied) if apply_sets
+        applied.values_at(*new_by_key.keys, *removed).compact
+      end
+
+      def apply_route_sets(plan, state, new_by_key, set_keys, applied)
+        set_keys.each do |key|
+          route = new_by_key[key]
+          old = plan['previous'][key]
+          old_removed = !old.nil? && state['withdrawn'].key?(key)
+          next if state['failed'].key?(key)
+          bin = plan['bin']
+          fail_set = lambda do |text|
+            state['problems'] << route_problem(route['name'], text)
+            applied[key] = old if old && !old_removed
+          end
+          if bin.nil?
+            fail_set.call('the tailscale command was not found')
+            next
+          end
+          current = state['current']
+          checked, conflict = route_port_check(bin, route['port'], current)
           if conflict
-            fail.call(conflict)
+            fail_set.call(conflict)
             next
           end
           ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
           post, post_error = read_port_status(bin, route['port'])
           if post_error
-            problems << route_problem(route['name'], "the route #{route['path']} could not be verified: #{post_error}")
+            state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be verified: #{post_error}")
             if ok
               applied[key] = route
               current[key] = route
-            elsif old
+            elsif old && !old_removed
               applied[key] = old
             end
             next
@@ -1562,19 +2103,27 @@ module UG
           if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
             applied[key] = route
             current[key] = route
-            problems << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
+            state['problems'] << route_problem(route['name'], "the route #{route['path']} could not be set") unless ok
             conflict = route_port_conflict(post, route['port'], current.select { |k, _r| k[0] == route['port'] }.values)
-            problems << route_problem(route['name'], conflict) if conflict
+            if conflict
+              if cleanup_route_after_conflict(bin, route)
+                applied.delete(key)
+                current.delete(key)
+              end
+              state['problems'] << route_problem(route['name'], conflict)
+            end
           else
-            fail.call("the route #{route['path']} could not be set")
+            fail_set.call("the route #{route['path']} could not be set")
           end
         end
-        [applied.values_at(*new_by_key.keys, *removed).compact, problems]
       end
 
-      def route_error(problems, applied, key, name, text, old = nil)
-        problems << route_problem(name, text)
-        applied[key] = old if old
+      def cleanup_route_after_conflict(bin, route)
+        return false if bin.nil?
+        return false unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", 'off'])
+        post, error = read_port_status(bin, route['port'])
+        return false if error
+        route_handler_at(post, route['path']).nil?
       end
 
       def route_port_check(bin, port, current)
@@ -1746,7 +2295,9 @@ module UG
 
       def live_job_loaded?(name, as)
         if as == 'owner'
-          state = launchctl_service_state(Process.uid, name)
+          uid = owner_uid
+          return nil unless uid && Process.uid == uid
+          state = launchctl_service_state(uid, name)
           return true if state == :loaded
           return false if state == :absent
           return nil
@@ -1763,7 +2314,9 @@ module UG
 
       def live_job_info(name, as)
         if as == 'owner'
-          Launchd.info(Process.uid, name)
+          uid = owner_uid
+          return Launchd.missing(nil) unless uid && Process.uid == uid
+          Launchd.clean_status(Launchd.info(uid, name))
         else
           home = agent_home
           return Launchd.missing(nil) if home.nil?
@@ -1791,8 +2344,15 @@ module UG
         return { 'state' => 'off' } unless spec.is_a?(Hash)
         home = spec['as'] == 'owner' ? owner_home : agent_home
         if spec['as'] == 'owner'
-          info = Launchd.info(Process.uid, name)
-          saved = Services.read_json(File.join(home, Services::STATE_DIR, "#{name}.json"), 65_536)
+          uid = owner_uid
+          if uid && Process.uid == uid
+            info = Launchd.clean_status(Launchd.info(uid, name))
+            saved, saved_bad = owner_saved_state(home, name, uid)
+            saved = nil if saved_bad
+          else
+            info = Launchd.missing(nil)
+            saved = nil
+          end
           Launchd.with_saved(info, saved, true)
         else
           status = agent_status([name], home)
@@ -1803,11 +2363,12 @@ module UG
 
     class Receiver
       class Refused < StandardError
-        attr_reader :reason
+        attr_reader :reason, :action
 
-        def initialize(reason)
+        def initialize(reason, text = nil, action = nil)
           @reason = reason
-          super(reason)
+          @action = action
+          super(text || reason)
         end
       end
 
@@ -1818,6 +2379,7 @@ module UG
         'unsafe_store' => [77, 'service_store'],
         'unsafe_home' => [77, 'service_home'],
         'unsafe_job' => [78, 'service_job'],
+        'job_ownership' => [77, 'service_job_ownership'],
         'io_error' => [1, 'service_io']
       }.freeze
       MAX_REQUEST = 1_048_576
@@ -1879,7 +2441,7 @@ module UG
         end
         raise Refused.new('identity') unless agent && agent.name == user && agent.uid.is_a?(Integer) && agent.dir == home
         guard = begin
-          UG::Guard.new('account' => { 'name' => user, 'owner' => owner, 'folder' => root })
+          UG::Services.guard_class!.new('account' => { 'name' => user, 'owner' => owner, 'folder' => root })
         rescue UG::Error
           raise Refused.new('bad_request')
         end
@@ -1944,6 +2506,9 @@ module UG
           results = Engine::Launchd.reconcile(jobs, @home, @uid, @root, 'the service plist is not a plain agent file')
         rescue Engine::Launchd::Unsafe
           raise Refused.new('unsafe_home')
+        rescue UG::Error => e
+          raise e unless e.message == 'job ownership shared'
+          raise Refused.new('job_ownership', e.message, e.action)
         end
         { 'format' => FORMAT, 'ok' => true, 'jobs' => results }
       end
@@ -1956,7 +2521,7 @@ module UG
           info = Engine::Launchd.info(@uid, name)
           state_path = File.join(@home, STATE_DIR, "#{name}.json")
           saved = Services.read_json(state_path, 65_536)
-          Engine::Launchd.with_saved(info, saved, true)
+          Engine::Launchd.with_saved(info, Services.observe_intent(saved, @home, name), true)
           results[name] = info
         end
         { 'format' => FORMAT, 'ok' => true, 'jobs' => results }
@@ -1971,6 +2536,19 @@ module UG
       end
 
       attr_reader :role, :root
+
+      CODE_SEARCH_ENV = %w[
+        PATH NODE_PATH NODE_OPTIONS RUBYLIB RUBYOPT PYTHONPATH PYTHONHOME
+        PERL5LIB PERL5OPT LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH
+        DYLD_FALLBACK_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
+        BASH_ENV ENV
+      ].freeze
+      CODE_SEARCH_KEYS = %w[
+        extensions extension plugins plugin addons addon native_addons natives
+        code_paths code_path code_search_paths code_search_path load_paths
+        load_path search_paths search_path
+      ].freeze
+      SYSTEM_PATH_DIRS = %w[/usr/bin /bin /usr/sbin /sbin].freeze
 
       def self.load_manifest(root, role)
         file = role == 'owner' ? 'services.json' : 'services-agent.json'
@@ -2002,7 +2580,120 @@ module UG
 
       def guard_check!(entry)
         paths = Array(entry['paths']).select { |p| p.is_a?(String) && p.start_with?(@root + '/') }
-        UG::Guard.new(guard_config).check_start!(paths: paths)
+        UG::Services.guard_class!.new(guard_config).check_start!(paths: paths)
+      end
+
+      def writable_layout!(entry, home)
+        empty = { 'state' => [], 'cache' => [], 'writes' => [] }
+        doc = @manifest['writable']
+        return empty unless doc.is_a?(Hash) && !doc.empty?
+        require_relative 'places' unless defined?(UG::Places::Writable)
+        boundary = UG::Places::Writable.new(
+          doc,
+          home: home,
+          protected: Array(@manifest['protected']).select { |p| p.is_a?(String) },
+          protected_roots: writable_protected_roots,
+          uid: Process.uid
+        )
+        tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
+        check_package_redirects!(doc, home) if @role == 'agent'
+        return empty if tools.empty?
+        boundary.validate_layout!(tools: tools)
+      end
+
+      def check_package_redirects!(doc, home)
+        roots = []
+        tools_dir = File.join(@root, 'tools')
+        begin
+          Dir.children(tools_dir).sort.each do |name|
+            dir = File.join(tools_dir, name)
+            entries = begin
+              Dir.children(dir).sort
+            rescue SystemCallError
+              next
+            end
+            entries.each do |entry|
+              next if entry == 'current' || entry == '.lifecycle.json'
+              path = File.join(dir, entry)
+              st = Services.lstat(path)
+              roots << File.realpath(path) if st && st.directory? && !st.symlink?
+            end
+          end
+        rescue SystemCallError
+          nil
+        end
+        current = File.join(@root, 'config', 'current')
+        begin
+          real = File.realpath(current)
+          roots << real if File.directory?(real)
+        rescue SystemCallError
+          nil
+        end
+        owner = File.join(@root, 'owner')
+        roots << File.realpath(owner) if File.directory?(owner)
+        roots = roots.map do |path|
+          begin
+            File.realpath(path)
+          rescue SystemCallError
+            path
+          end
+        end.uniq
+        return if roots.empty?
+        paths = []
+        %w[state cache].each { |kind| paths.concat(Array(doc[kind])) }
+        Array(doc['writes']).each do |write|
+          paths << write['path'] if write.is_a?(Hash) && write['path'].is_a?(String)
+        end
+        paths.each do |rel|
+          next unless rel.is_a?(String) && !rel.empty?
+          path = rel.start_with?('/') ? rel : File.join(home, rel)
+          real = begin
+            File.realpath(path)
+          rescue SystemCallError
+            next
+          end
+          if roots.any? { |root| real == root || real.start_with?(root + '/') }
+            raise UG::Error.new(77, 'service-confinement', 'data path inside verified package',
+                                'keep agent data outside the verified package')
+          end
+        end
+      end
+
+      def writable_check!(entry, home)
+        return true unless @role == 'agent'
+        writable_layout!(entry, home)
+        true
+      end
+
+      def primary_tool(entry, tools)
+        name = tool_name(Array(entry['argv']).first)
+        return name if name
+        tools.length == 1 ? tools[0] : nil
+      end
+
+      def confinement_for(entry, home)
+        return nil unless @role == 'agent'
+        layout = writable_layout!(entry, home)
+        tools = Array(entry['argv']).map { |arg| tool_name(arg) }.compact.uniq
+        roots = (layout['state'] + layout['cache']).uniq
+        sandbox = Confinement.check_sandbox!
+        profile = Confinement.profile(home, roots)
+        env = Confinement.redirect_env(home, layout, primary_tool(entry, tools))
+        { 'sandbox' => sandbox, 'profile' => profile, 'env' => env }
+      end
+
+      def writable_protected_roots
+        %w[config owner tools bin lib wish logs].map { |name| File.join(@root, name) }
+      end
+
+      def tool_name(arg)
+        prefix = File.join(@root, 'tools') + '/'
+        return nil unless arg.is_a?(String) && arg.start_with?(prefix)
+        rest = arg[prefix.length..-1]
+        name, child = rest.split('/', 2)
+        return nil if name.nil? || name.empty? || child.nil? || child.empty?
+        return nil unless /\A[a-z0-9][a-z0-9._-]{0,63}\z/.match?(name)
+        name
       end
 
       def check_role!(entry)
@@ -2037,6 +2728,190 @@ module UG
         end
       end
 
+      def code_search_unsafe!
+        raise UG::Error.new(77, 'untrusted-code-search-path', 'untrusted code search path',
+                            'remove the untrusted code search path')
+      end
+
+      def release_roots(argv)
+        roots = []
+        Array(argv).each do |arg|
+          name = tool_name(arg)
+          next unless name
+          dir = File.join(@root, 'tools', name)
+          version = Services.installed_version(@root, name)
+          candidates = [File.join(dir, 'current')]
+          candidates << File.join(dir, version) if version
+          candidates.each do |candidate|
+            real = begin
+              File.realpath(candidate)
+            rescue SystemCallError
+              candidate
+            end
+            pair = [File.expand_path(candidate), real]
+            roots << pair unless roots.include?(pair)
+          end
+        end
+        roots
+      end
+
+      def inside_release?(value, roots, home)
+        return false unless value.is_a?(String) && !value.empty?
+        return false if value.include?("\0") || value.start_with?('~')
+        expanded = if value.start_with?('/')
+                     File.expand_path(value)
+                   else
+                     File.expand_path(value, home)
+                   end
+        real = begin
+          File.realpath(expanded)
+        rescue SystemCallError, ArgumentError
+          nil
+        end
+        roots.any? do |lex, root_real|
+          next false unless expanded == lex || expanded.start_with?(lex + '/')
+          real.nil? || real == root_real || real.start_with?(root_real + '/')
+        end
+      rescue ArgumentError
+        false
+      end
+
+      def check_code_value!(value, roots, home)
+        case value
+        when String
+          code_search_unsafe! unless inside_release?(value, roots, home)
+        when Array
+          value.each { |item| check_code_value!(item, roots, home) }
+        when Hash
+          value.each_value { |item| check_code_value!(item, roots, home) }
+        end
+      end
+
+      def scan_native_settings!(doc, roots, home)
+        case doc
+        when Hash
+          doc.each do |key, value|
+            name = key.to_s.downcase
+            if %w[env environment].include?(name) && value.is_a?(Hash)
+              value.each do |env_key, env_value|
+                token = env_key.to_s.upcase
+                next unless CODE_SEARCH_ENV.include?(token)
+                check_env_value!(token, env_value.is_a?(String) ? env_value : env_value.to_s, roots, home)
+              end
+            elsif CODE_SEARCH_KEYS.include?(name)
+              check_code_value!(value, roots, home)
+            end
+            scan_native_settings!(value, roots, home)
+          end
+        when Array
+          doc.each { |item| scan_native_settings!(item, roots, home) }
+        end
+      end
+
+      def config_paths(argv)
+        paths = []
+        Array(argv).each_with_index do |arg, index|
+          next unless arg.is_a?(String)
+          if arg == '--config' && argv[index + 1].is_a?(String)
+            paths << argv[index + 1]
+          elsif arg.start_with?('--config=')
+            paths << arg.split('=', 2)[1]
+          end
+        end
+        paths.uniq
+      end
+
+      def check_native_settings!(path, roots, home)
+        return unless path.is_a?(String) && path.start_with?('/')
+        st = Services.lstat(path)
+        return unless st && st.file? && !st.symlink? && st.size <= 1_048_576
+        raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(1_048_577) }.to_s
+        return if raw.bytesize > 1_048_576
+        text = raw.dup.force_encoding('UTF-8')
+        return unless text.valid_encoding?
+        doc = begin
+          if text.lstrip.start_with?('{', '[')
+            JSON.parse(text, max_nesting: 64)
+          else
+            YAML.safe_load(text, permitted_classes: [], permitted_symbols: [], aliases: false)
+          end
+        rescue StandardError
+          begin
+            YAML.safe_load(text, permitted_classes: [], permitted_symbols: [], aliases: false)
+          rescue StandardError
+            nil
+          end
+        end
+        scan_native_settings!(doc, roots, home) if doc
+      rescue SystemCallError
+        nil
+      end
+
+      def path_like_token?(token)
+        token.start_with?('/', '.', '~') || token.include?('/')
+      end
+
+      def check_env_value!(name, value, roots, home)
+        return unless value.is_a?(String) && !value.empty?
+        case name
+        when 'PATH'
+          value.split(':', -1).each do |part|
+            next if part.empty? || SYSTEM_PATH_DIRS.include?(part)
+            code_search_unsafe! unless inside_release?(part, roots, home)
+          end
+        when 'NODE_OPTIONS', 'RUBYOPT', 'PERL5OPT'
+          tokens = begin
+            Shellwords.shellsplit(value)
+          rescue StandardError
+            value.split(/\s+/)
+          end
+          expect_path = false
+          tokens.each do |token|
+            if expect_path
+              code_search_unsafe! unless inside_release?(token, roots, home)
+              expect_path = false
+              next
+            end
+            if %w[-I -r --require --import --loader].include?(token)
+              expect_path = true
+              next
+            end
+            if token.start_with?('-I') && token.length > 2
+              code_search_unsafe! unless inside_release?(token[2..-1], roots, home)
+            elsif token.start_with?('--require=', '--loader=', '--import=')
+              candidate = token.sub(/\A--(?:require|loader|import)=/, '')
+              code_search_unsafe! unless inside_release?(candidate, roots, home)
+            elsif path_like_token?(token)
+              code_search_unsafe! unless inside_release?(token, roots, home)
+            end
+          end
+        when 'LD_PRELOAD'
+          value.split(/[\s:]+/).each do |token|
+            next if token.empty?
+            code_search_unsafe! unless inside_release?(token, roots, home)
+          end
+        when 'BASH_ENV', 'ENV'
+          code_search_unsafe! unless inside_release?(value, roots, home)
+        else
+          value.split(':', -1).each do |part|
+            next if part.empty?
+            code_search_unsafe! unless inside_release?(part, roots, home)
+          end
+        end
+      end
+
+      def check_launch_code_search!(entry, argv, env, home)
+        return true unless @role == 'agent'
+        roots = release_roots(argv)
+        config_paths(argv).each { |path| check_native_settings!(path, roots, home) }
+        (env || {}).each do |key, value|
+          name = key.to_s.upcase
+          next unless CODE_SEARCH_ENV.include?(name)
+          check_env_value!(name, value.to_s, roots, home)
+        end
+        true
+      end
+
       def log_file(home)
         if @role == 'owner'
           File.join(@root, 'owner', 'log.jsonl')
@@ -2045,62 +2920,205 @@ module UG
         end
       end
 
+      def archived_tool_for(program)
+        return nil unless program.is_a?(String)
+        prefix = File.join(@root, 'tools') + '/'
+        return nil unless program.start_with?(prefix)
+        name = program[prefix.length..-1].split('/').first
+        return nil unless name.is_a?(String) && NAME_RE.match?(name)
+        marker = UG::Tools.tool_state_path(@root, name)
+        st = Services.lstat(marker)
+        return nil unless st && st.file? && !st.symlink? && st.size <= 4096
+        raw = File.open(marker, File::RDONLY | File::NOFOLLOW) { |file| file.read(4097) }
+        return nil unless raw.is_a?(String) && raw.bytesize <= 4096
+        doc = JSON.parse(raw)
+        doc.is_a?(Hash) && doc['state'] == 'archived' ? name : nil
+      rescue SystemCallError, JSON::ParserError
+        nil
+      end
+
+      def spawn_child(entry, home, env, argv, program, confine, opts)
+        if confine
+          command = [[confine['sandbox'], confine['sandbox']], '-p', confine['profile'], program, *argv.drop(1)]
+          Process.spawn(env, *command, opts)
+        else
+          Process.spawn(env, [program, program], *argv.drop(1), opts)
+        end
+      rescue SystemCallError
+        clear_pending(entry, home)
+        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
+      end
+
+      def wait_child(pid, limit)
+        status = nil
+        timed_out = false
+        deadline = limit ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit : nil
+        loop do
+          done, status = Process.waitpid2(pid, Process::WNOHANG)
+          break if done
+          if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            timed_out = true
+            begin
+              Process.kill('TERM', -pid)
+            rescue StandardError
+              nil
+            end
+            grace = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+            loop do
+              done, status = Process.waitpid2(pid, Process::WNOHANG)
+              break if done
+              break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= grace
+              sleep 0.05
+            end
+            break
+          end
+          sleep 0.05
+        end
+        [status, timed_out]
+      end
+
       def execute(entry, extra, home, capture, job: false)
+        with_service_lock(entry, home) do
+          execute_locked(entry, extra, home, capture, job: job)
+        end
+      end
+
+      def execute_locked(entry, extra, home, capture, job: false)
+        started = Services.now_iso
+        begin
+          execute_attempt(entry, extra, home, capture, job, started)
+        rescue UG::Error => e
+          if job && !START_FAILURE_IGNORED_IDS.include?(e.id)
+            record_start_failure(entry, home, started, e.code)
+          end
+          raise
+        end
+      end
+
+      def lock_tool_writers(entry, argv, locks)
+        names = argv.map { |arg| tool_name(arg) }.compact.uniq
+        required = entry['requires']
+        if required.is_a?(Hash)
+          name = required['name']
+          unless UG::Tools.valid_name?(name)
+            raise UG::Error.new(78, 'service-settings', 'invalid required tool', 'run ug-sync')
+          end
+          names << name unless names.include?(name)
+        end
+        return argv if names.empty?
+        names.each do |name|
+          dir = File.open(File.join(@root, 'tools', name), File::RDONLY | File::NOFOLLOW)
+          locks << dir
+          unless dir.stat.directory? && dir.flock(File::LOCK_SH | File::LOCK_NB)
+            raise UG::Error.new(75, 'service-busy', "recovery is changing #{name}", 'wait for recovery to finish')
+          end
+        end
+        require_relative 'recovery'
+        metadata = UG::Recovery.read_metadata(@root).fetch('tools')
+        names.each do |name|
+          item = metadata[name]
+          next unless item && (item['blocked'] || item['pending'] || item['stage'] || item['cleanup_pending'])
+          raise UG::Error.new(75, 'service-busy', "recovery blocks #{name}", 'finish recovery with ug-recover')
+        end
+        versions = {}
+        names.each do |name|
+          expected = entry.dig('tool_versions', name)
+          required_version = required && required['name'] == name ? required['version'] : nil
+          selected = Services.installed_version(@root, name)
+          guard_check!(entry) unless selected
+          if (expected && expected != selected) || (required_version && required_version != selected)
+            raise UG::Error.new(75, 'service-busy', "tool selection changed for #{name}", 'run ug-sync before starting')
+          end
+          versions[name] = selected
+        end
+        argv.map do |arg|
+          name = tool_name(arg)
+          next arg unless name
+          prefix = File.join(@root, 'tools', name, 'current') + '/'
+          next arg unless arg.start_with?(prefix)
+          raise UG::Error.new(77, 'service-unsafe', 'missing tool selection', 'check the protected tool store') unless versions[name]
+          File.join(@root, 'tools', name, versions[name], arg.delete_prefix(prefix))
+        end
+      rescue SystemCallError
+        raise UG::Error.new(77, 'service-unsafe', 'cannot lock the tool directory', 'check the protected tool store')
+      end
+
+      def execute_attempt(entry, extra, home, capture, job, started)
         argv = Array(entry['argv'])
         if argv.empty? || !argv.all? { |a| a.is_a?(String) && PRINTABLE_RE =~ a }
           raise UG::Error.new(78, 'service-settings', 'the service command is missing or invalid', 'run ug-sync and try again')
         end
         argv = argv + extra
         program = argv[0]
+        archived = archived_tool_for(program)
+        if archived
+          raise UG::Error.new(2, 'archived',
+                              "the archived tool #{archived} cannot start; reactivate it before starting",
+                              'reactivate the tool and try again')
+        end
         raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
+        locks = []
+        argv = lock_tool_writers(entry, argv, locks)
+        program = argv.first
+        state = load_runner_state(entry, home)
+        ensure_no_pending!(entry, state)
+        state = clear_or_refuse_crash!(entry, home, state)
+        decision = schedule_decision(entry, state, Time.now.utc)
+        if decision && decision['run'] == false
+          skip_state = state.merge(decision['updates'])
+          skip_state['format'] = FORMAT
+          skip_state['name'] = entry['name']
+          write_runner_state(entry, home, skip_state)
+          missed = decision['updates']['missed'].to_i
+          unless decision['quiet']
+            Services.append_log(log_file(home), entry['name'], 'info',
+                                "service #{entry['name']} skipped #{missed} missed scheduled runs",
+                                (state['runs'].is_a?(Integer) ? state['runs'] : 0).to_s)
+          end
+          return { 'runner_exit' => 0, 'child_exit' => 0, 'stdout' => '', 'stderr' => '', 'timed_out' => false, 'skipped' => true }
+        end
         guard_check!(entry)
+        confine = confinement_for(entry, home)
         limit = entry['limit'].is_a?(Integer) ? entry['limit'] : nil
         env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
+        if entry['env'].is_a?(Hash)
+          entry['env'].each do |key, value|
+            next unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key)
+            next unless value.is_a?(String) && PRINTABLE_RE =~ value
+            env[key] = value
+          end
+        end
+        env = env.merge(confine['env']) if confine
+        check_launch_code_search!(entry, argv, env, home)
         dir = Dir.mktmpdir('ug-run.') if capture
         out_path = capture ? File.join(dir, 'out') : nil
         err_path = capture ? File.join(dir, 'err') : nil
-        started = Services.now_iso
+        pending = record_intent(entry, home, started, decision ? decision['updates'] : nil)
+        if pending
+          env['UG_RUN_ACTION'] = pending['id']
+          env['UG_RUN_GENERATION'] = pending['generation'].to_s
+        end
+        if decision && decision['updates']['missed'].to_i > 0
+          Services.append_log(log_file(home), entry['name'], 'info',
+                              "service #{entry['name']} coalesced #{decision['updates']['missed']} missed scheduled runs",
+                              (state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1).to_s)
+        end
+        opts = { chdir: home, pgroup: true, unsetenv_others: true }
+        opts[:in] = File::NULL if job
+        if capture
+          opts[:out] = out_path
+          opts[:err] = err_path
+        else
+          opts[:out] = STDOUT
+          opts[:err] = STDERR
+        end
         pid = nil
         status = nil
         timed_out = false
         begin
-          opts = { chdir: home, pgroup: true, unsetenv_others: true }
-          opts[:in] = File::NULL if job
-          if capture
-            opts[:out] = out_path
-            opts[:err] = err_path
-          else
-            opts[:out] = STDOUT
-            opts[:err] = STDERR
-          end
-          begin
-            pid = Process.spawn(env, [program, program], *argv.drop(1), opts)
-          rescue SystemCallError
-            raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions')
-          end
+          pid = spawn_child(entry, home, env, argv, program, confine, opts)
           record_start(entry, home, started) if entry['when_kind'] == 'always'
-          deadline = limit ? Process.clock_gettime(Process::CLOCK_MONOTONIC) + limit : nil
-          loop do
-            done, status = Process.waitpid2(pid, Process::WNOHANG)
-            break if done
-            if deadline && Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-              timed_out = true
-              begin
-                Process.kill('TERM', -pid)
-              rescue StandardError
-                nil
-              end
-              grace = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
-              loop do
-                done, status = Process.waitpid2(pid, Process::WNOHANG)
-                break if done
-                break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= grace
-                sleep 0.05
-              end
-              break
-            end
-            sleep 0.05
-          end
+          status, timed_out = wait_child(pid, limit)
         ensure
           if pid
             begin
@@ -2126,51 +3144,552 @@ module UG
                      end
         out_text = capture ? File.binread(out_path, 1_048_576).to_s.force_encoding('UTF-8').scrub(' ') : ''
         err_text = capture ? File.binread(err_path, 1_048_576).to_s.force_encoding('UTF-8').scrub(' ') : ''
-        record_state(entry, home, started, child_exit, timed_out, limit)
+        signaled = !!(status && status.termsig)
+        record_state(entry, home, started, child_exit, timed_out, limit, signaled: signaled)
         { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
       ensure
+        locks&.each(&:close)
         FileUtils.rm_rf(dir) if defined?(dir) && dir && File.directory?(dir)
       end
 
-      def record_start(entry, home, started)
+      START_FAILURE_IGNORED_IDS = %w[
+        service-busy effect-uncertain crash-loop service-backoff service-state service-unsafe service-refused
+      ].freeze
+      CRASH_LIMIT = 3
+      CRASH_BACKOFF = [5, 10].freeze
+      RAPID_EXIT_SECONDS = 10
+      RECONCILE_ACTION = 'reconcile receiver evidence before retrying'.freeze
+      CRASH_MESSAGE = 'crash loop: restarts stopped'.freeze
+      CRASH_ACTION = 'stop restarting, inspect the crash cause and repair before retrying'.freeze
+
+      def with_service_lock(entry, home)
+        name = entry['name']
+        sdir = File.join(home, STATE_DIR)
+        FileUtils.mkdir_p(sdir, mode: 0o700)
+        path = File.join(sdir, "#{name}.lock")
+        st = Services.lstat(path)
+        if st && (st.symlink? || !st.file? || st.uid != Process.uid || (st.mode & 0o022) != 0)
+          raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
+        end
+        file = File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
+        begin
+          fst = file.stat
+          if !fst.file? || fst.uid != Process.uid || (fst.mode & 0o022) != 0
+            raise UG::Error.new(77, 'service-unsafe', 'the service lock file is not safe', 'check the service state folder')
+          end
+          unless file.flock(File::LOCK_EX | File::LOCK_NB)
+            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
+          end
+          yield
+        ensure
+          begin
+            file.close
+          rescue StandardError
+            nil
+          end
+        end
+      end
+
+      def load_runner_state(entry, home)
+        name = entry['name']
+        path = File.join(home, STATE_DIR, "#{name}.json")
+        st = Services.lstat(path)
+        return {} unless st
+        unless st.file? && !st.symlink? && st.size <= 65_536 &&
+               st.uid == Process.uid && (st.mode & 0o022) == 0
+          raise UG::Error.new(77, 'service-state', 'the service state file is not safe', 'check the service state folder')
+        end
+        raw = File.open(path, File::RDONLY | File::NOFOLLOW) { |file| file.read(65_537) }
+        unless raw && raw.bytesize <= 65_536
+          raise UG::Error.new(77, 'service-state', 'the service state file is unreadable', 'check the service state folder')
+        end
+        doc = JSON.parse(raw)
+        unless doc.is_a?(Hash) && (doc['name'].nil? || doc['name'] == name) &&
+               (doc['format'].nil? || doc['format'] == FORMAT)
+          raise UG::Error.new(77, 'service-state', 'the service state file is unreadable', 'check the service state folder')
+        end
+        doc
+      rescue UG::Error
+        raise
+      rescue StandardError
+        raise UG::Error.new(77, 'service-state', 'the service state file is unreadable', 'check the service state folder')
+      end
+
+      def write_runner_state(entry, home, state)
         name = entry['name']
         sdir = File.join(home, STATE_DIR)
         FileUtils.mkdir_p(sdir, mode: 0o700)
         path = File.join(sdir, "#{name}.json")
-        prev = Services.read_json(path, 65_536)
-        prev = {} unless prev.is_a?(Hash)
-        state = {
-          'format' => FORMAT, 'name' => name, 'commit' => entry['commit'],
-          'last_start' => started,
-          'last_end' => prev['last_end'].is_a?(String) ? prev['last_end'] : nil,
-          'last_exit' => prev['last_exit'].is_a?(Integer) ? prev['last_exit'] : nil,
-          'timeout' => prev['timeout'] == true, 'limit' => entry['limit'],
-          'runs' => prev['runs'].is_a?(Integer) ? prev['runs'] : 0,
-          'failures' => prev['failures'].is_a?(Integer) ? prev['failures'] : 0,
-          'start_failed' => false, 'start_pid' => Process.pid
-        }
+        st = Services.lstat(path)
+        if st && (st.symlink? || !st.file? || st.uid != Process.uid || (st.mode & 0o022) != 0)
+          raise UG::Error.new(77, 'service-state', 'the service state file is not safe', 'check the service state folder')
+        end
         Services.atomic_write(path, JSON.generate(state) + "\n", 0o600)
+        true
+      rescue UG::Error
+        raise
+      rescue StandardError
+        raise UG::Error.new(1, 'service-state', 'the service state could not be written', 'check the service state folder')
+      end
+
+      def ensure_no_pending!(_entry, state)
+        return unless state.is_a?(Hash) && state.key?('pending')
+        raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+      end
+
+      def parse_iso_time(value)
+        return nil unless value.is_a?(String) && !value.empty?
+        Time.iso8601(value).utc
+      rescue StandardError
+        nil
+      end
+
+      def definition_digest(entry)
+        value = entry['definition_digest']
+        return value if value.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(value)
+        fields = %w[name as when_kind interval calendar argv paths limit allowed_args requires route upstream env missed].sort
+        data = fields.map { |key| [key, entry[key]] }.reject { |_key, value| value.nil? }
+        job = entry['job_digest']
+        payload = if entry['when_kind'] == 'always' && job.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job)
+                    { 'definition' => data, 'job' => job }
+                  else
+                    data
+                  end
+        Digest::SHA256.hexdigest(JSON.generate(payload))
+      end
+
+      def clear_or_refuse_crash!(entry, home, state)
+        return state unless entry['when_kind'] == 'always'
+        if state['crash_loop'] == true
+          if state['definition'].is_a?(String) && state['definition'] != definition_digest(entry)
+            cleared = state.dup
+            %w[crash_loop unready cause restart_after rapid_exits failures].each { |key| cleared.delete(key) }
+            write_runner_state(entry, home, cleared)
+            return cleared
+          end
+          raise UG::Error.new(77, 'crash-loop', CRASH_MESSAGE, CRASH_ACTION)
+        end
+        at = parse_iso_time(state['restart_after'])
+        if at && Time.now.utc < at
+          raise UG::Error.new(75, 'service-backoff', "service #{entry['name']} is waiting to retry", 'wait for the retry backoff before starting it again')
+        end
+        state
+      end
+
+      def next_calendar_occurrence(calendar, from)
+        hour, minute = calendar
+        local = from.getlocal
+        date = Date.new(local.year, local.month, local.day)
+        candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
+        while candidate <= from
+          date += 1
+          candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
+        end
+        candidate.utc
+      end
+
+      def previous_calendar_occurrence(calendar, from)
+        hour, minute = calendar
+        local = from.getlocal
+        date = Date.new(local.year, local.month, local.day)
+        candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
+        while candidate > from
+          date -= 1
+          candidate = Time.local(date.year, date.month, date.day, hour, minute, 0)
+        end
+        candidate.utc
+      end
+
+      def next_schedule_time(entry, now)
+        if entry['when_kind'] == 'every'
+          Time.at(now.to_f.floor + entry['interval'].to_i).utc
+        else
+          next_calendar_occurrence(entry['calendar'], now)
+        end
+      end
+
+      def schedule_signature(entry)
+        if entry['when_kind'] == 'every'
+          "every:#{entry['interval']}"
+        else
+          calendar = entry['calendar']
+          "at:#{calendar[0]}:#{calendar[1]}"
+        end
+      end
+
+      def schedule_decision(entry, state, now)
+        kind = entry['when_kind']
+        return nil unless %w[every at].include?(kind)
+        if kind == 'every'
+          interval = entry['interval']
+          return nil unless interval.is_a?(Integer) && interval.between?(1, 86_400)
+          step = interval.to_f
+        else
+          calendar = entry['calendar']
+          return nil unless calendar.is_a?(Array) && calendar.length == 2 &&
+                            calendar[0].is_a?(Integer) && calendar[0].between?(0, 23) &&
+                            calendar[1].is_a?(Integer) && calendar[1].between?(0, 59)
+        end
+        now = Time.at(now.to_f.floor).utc if kind == 'every'
+        policy = %w[skip coalesce].include?(entry['missed']) ? entry['missed'] : 'skip'
+        total = state['missed_total'].is_a?(Integer) ? state['missed_total'] : 0
+        signature = schedule_signature(entry)
+        base = { 'missed_policy' => policy, 'schedule' => signature }
+        prev = state['schedule'] == signature ? parse_iso_time(state['next_run']) : nil
+        prev = Time.at(prev.to_f.floor).utc if prev && kind == 'every'
+        if prev.nil?
+          if kind == 'at'
+            previous = previous_calendar_occurrence(entry['calendar'], now)
+            if previous && (now - previous) < 60.0
+              next_at = next_calendar_occurrence(entry['calendar'], previous)
+              return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+            end
+            next_at = next_schedule_time(entry, now)
+            return { 'run' => false, 'quiet' => true,
+                     'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+          end
+          next_at = next_schedule_time(entry, now)
+          return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+        end
+        if now < prev
+          if state['missed'].to_i > 0
+            return { 'run' => false, 'quiet' => true, 'updates' => base.merge('missed' => state['missed'].to_i, 'missed_total' => total, 'next_run' => state['next_run']) }
+          end
+          if kind == 'every'
+            early_grace = [30.0, step * 0.25].min
+            if prev - now <= early_grace
+              next_at = Time.at(prev.to_f + step).utc
+              return { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+            end
+          end
+          return { 'run' => false, 'quiet' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => state['next_run']) }
+        end
+        if kind == 'every'
+          due = ((now - prev) / step).floor + 1
+          latest = prev + (due - 1) * step
+          grace = [30.0, step * 0.25].min
+        else
+          due = 0
+          latest = prev
+          cur = prev
+          guard = 0
+          while cur <= now && guard < 10_000
+            due += 1
+            latest = cur
+            cur = next_calendar_occurrence(entry['calendar'], cur)
+            guard += 1
+          end
+          grace = 60.0
+        end
+        near = kind == 'at' ? (now - latest) < grace : (now - latest) <= grace
+        missed = near ? due - 1 : due
+        missed = 0 if missed < 0
+        if missed > 0
+          new_total = total + missed
+          if near
+            next_at = if kind == 'every'
+                        Time.at(latest.to_f + step).utc
+                      else
+                        next_calendar_occurrence(entry['calendar'], latest)
+                      end
+            return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+          end
+          if policy == 'skip'
+            next_at = next_schedule_time(entry, now)
+            return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+          end
+          next_at = next_schedule_time(entry, now)
+          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+        end
+        next_at = if kind == 'every'
+                    Time.at(latest.to_f + step).utc
+                  else
+                    next_calendar_occurrence(entry['calendar'], latest)
+                  end
+        { 'run' => true, 'updates' => base.merge('missed' => 0, 'missed_total' => total, 'next_run' => Services.iso(next_at)) }
+      end
+
+      def record_intent(entry, home, started, schedule_updates = nil)
+        name = entry['name']
+        prev = load_runner_state(entry, home)
+        attempts = prev['attempts'].is_a?(Integer) ? prev['attempts'] + 1 : 1
+        id = SecureRandom.hex(16)
+        state = prev.dup
+        state['format'] = FORMAT
+        state['name'] = name
+        state['commit'] = entry['commit']
+        state['last_start'] = started
+        state['last_end'] = prev['last_end'] if prev['last_end'].is_a?(String)
+        state['last_exit'] = prev['last_exit'] if prev['last_exit'].is_a?(Integer)
+        state['timeout'] = prev['timeout'] == true
+        state['limit'] = entry['limit']
+        state['runs'] = prev['runs'].is_a?(Integer) ? prev['runs'] : 0
+        state['failures'] = prev['failures'].is_a?(Integer) ? prev['failures'] : 0
+        state['start_failed'] = false
+        state['attempts'] = attempts
+        state['definition'] = definition_digest(entry)
+        if entry['when_kind'] == 'always'
+          state.delete('pending')
+          schedule_updates.each { |key, value| state[key] = value } if schedule_updates.is_a?(Hash)
+          write_runner_state(entry, home, state)
+          return nil
+        end
+        generation = prev['generation'].is_a?(Integer) ? prev['generation'] + 1 : 1
+        state['generation'] = generation
+        state['pending'] = {
+          'state' => 'uncertain', 'id' => id, 'attempt' => attempts, 'generation' => generation,
+          'started' => started, 'effect' => "service #{name} started work", 'next' => RECONCILE_ACTION
+        }
+        schedule_updates.each { |key, value| state[key] = value } if schedule_updates.is_a?(Hash)
+        write_runner_state(entry, home, state)
+        { 'id' => id, 'generation' => generation }
+      end
+
+      def clear_pending(entry, home)
+        state = load_runner_state(entry, home)
+        return unless state.key?('pending')
+        state = state.dup
+        state.delete('pending')
+        write_runner_state(entry, home, state)
+      rescue StandardError
+        nil
+      end
+
+      def owner_uid
+        account = @manifest.is_a?(Hash) && @manifest['account'].is_a?(Hash) ? @manifest['account'] : {}
+        name = account['owner'].to_s
+        return nil if name.empty?
+        pw = Etc.getpwnam(name)
+        pw && pw.uid.is_a?(Integer) ? pw.uid : nil
+      rescue StandardError
+        nil
+      end
+
+      def read_receipt(entry, pending)
+        name = entry['name']
+        owner = owner_uid
+        unless owner
+          raise UG::Error.new(77, 'service-unsafe', 'the receipt owner account is unknown', 'check the account settings')
+        end
+        agent = entry['as'] != 'owner'
+        root_path = File.expand_path(@root)
+        root_st = Services.lstat(root_path)
+        unless root_st && root_st.directory? && !root_st.symlink? &&
+               (root_st.uid == 0 || root_st.uid == owner) && (root_st.mode & 0o022) == 0
+          raise UG::Error.new(77, 'service-unsafe', 'the protected root is not trusted for receipts', 'fix the protected folder ownership and modes')
+        end
+        cur = root_path
+        parts = agent ? %w[config receipts] : %w[owner receipts]
+        parts.each do |part|
+          cur = File.join(cur, part)
+          st = Services.lstat(cur)
+          unless st
+            raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+          end
+          unless st.directory? && !st.symlink? &&
+                 (st.uid == 0 || st.uid == owner) && (st.mode & 0o022) == 0
+            raise UG::Error.new(77, 'service-unsafe', 'the receipt folder is not trusted', 'fix the receipt folder ownership and modes')
+          end
+          if !agent && (st.mode & 0o077) != 0
+            raise UG::Error.new(77, 'service-unsafe', 'the owner receipt folder is not owner-only', 'restrict the receipt folder to the owner')
+          end
+        end
+        path = File.join(cur, "#{name}.receipt.json")
+        st = Services.lstat(path)
+        unless st
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        unless st.file? && !st.symlink? && st.nlink == 1 &&
+               (st.uid == owner || st.uid == 0) && (st.mode & 0o022) == 0 && st.size <= 4096
+          raise UG::Error.new(77, 'service-unsafe', 'the receipt is not a trusted plain owner file', 'write one plain receipt file owned by the account owner')
+        end
+        if !agent && (st.mode & 0o077) != 0
+          raise UG::Error.new(77, 'service-unsafe', 'the owner receipt is not owner-only', 'restrict the receipt file to the owner')
+        end
+        begin
+          real = File.realpath(path)
+          real_root = File.realpath(root_path)
+        rescue StandardError
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        unless real.start_with?(real_root + '/')
+          raise UG::Error.new(77, 'service-unsafe', 'the receipt is outside the protected root', 'place the receipt in its fixed trusted folder')
+        end
+        raw = begin
+          File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
+            fst = file.stat
+            unless fst.file? && fst.nlink == 1 &&
+                   (fst.uid == owner || fst.uid == 0) && (fst.mode & 0o022) == 0 &&
+                   fst.size <= 4096 && fst.ino == st.ino && fst.dev == st.dev
+              raise UG::Error.new(77, 'service-unsafe', 'the receipt changed while reading',
+                                  'write one plain receipt file owned by the account owner')
+            end
+            if !agent && (fst.mode & 0o077) != 0
+              raise UG::Error.new(77, 'service-unsafe', 'the owner receipt is not owner-only',
+                                  'restrict the receipt file to the owner')
+            end
+            file.read(4097)
+          end
+        rescue UG::Error
+          raise
+        rescue SystemCallError, IOError
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        unless raw && raw.bytesize <= 4096
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        doc = begin
+          JSON.parse(raw)
+        rescue JSON::ParserError, EncodingError
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        fields = %w[format service action generation outcome]
+        unless doc.is_a?(Hash) && doc.keys.sort == fields.sort &&
+               doc['format'] == FORMAT && doc['service'] == name &&
+               doc['action'] == pending['id'] && doc['generation'] == pending['generation'] &&
+               %w[confirmed absent].include?(doc['outcome'])
+          raise UG::Error.new(76, 'effect-uncertain', 'effect uncertain', RECONCILE_ACTION)
+        end
+        doc['outcome']
+      end
+
+      def reconcile(entry, home)
+        name = entry['name']
+        state = load_runner_state(entry, home)
+        pending = state['pending']
+        unless pending.is_a?(Hash) && pending['id'].is_a?(String) && !pending['id'].empty? &&
+               pending['generation'].is_a?(Integer)
+          raise UG::Error.new(2, 'service-refused', "service #{name} has no uncertain effect to reconcile", 'nothing to reconcile')
+        end
+        outcome = read_receipt(entry, pending)
+        state = state.dup
+        state.delete('pending')
+        state['last_reconcile'] = outcome
+        if outcome == 'confirmed'
+          state['last_end'] = Services.now_iso
+          state['last_exit'] = 0
+          state['timeout'] = false
+          state['start_failed'] = false
+          state['failures'] = 0
+          unless %w[timeout signal].include?(pending['reason'])
+            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1
+          end
+          write_runner_state(entry, home, state)
+          Services.append_log(log_file(home), name, 'info',
+                              "service #{name} confirmed the pending effect after restart", state['runs'].to_s)
+        else
+          write_runner_state(entry, home, state)
+          Services.append_log(log_file(home), name, 'warning',
+                              "service #{name} proved the pending effect absent; retry allowed",
+                              (state['runs'].is_a?(Integer) ? state['runs'] : 0).to_s)
+        end
+        { 'format' => FORMAT, 'service' => name, 'state' => outcome,
+          'runs' => (state['runs'].is_a?(Integer) ? state['runs'] : 0) }
+      end
+
+      def record_start_failure(entry, home, started, code)
+        state = load_runner_state(entry, home)
+        return if state.key?('pending')
+        record_state(entry, home, started, code, false, entry['limit'], start_failed: true)
+      rescue StandardError
+        nil
+      end
+
+      def record_start(entry, home, started)
+        name = entry['name']
+        prev = load_runner_state(entry, home)
+        state = prev.dup
+        state['format'] = FORMAT
+        state['name'] = name
+        state['commit'] = entry['commit']
+        state['last_start'] = started
+        state['last_end'] = prev['last_end'].is_a?(String) ? prev['last_end'] : nil
+        state['last_exit'] = prev['last_exit'].is_a?(Integer) ? prev['last_exit'] : nil
+        state['timeout'] = prev['timeout'] == true
+        state['limit'] = entry['limit']
+        state['runs'] = prev['runs'].is_a?(Integer) ? prev['runs'] : 0
+        state['failures'] = prev['failures'].is_a?(Integer) ? prev['failures'] : 0
+        state['start_failed'] = false
+        state['start_pid'] = Process.pid
+        write_runner_state(entry, home, state)
         true
       rescue StandardError
         false
       end
 
-      def record_state(entry, home, started, code, timed_out, limit, start_failed: false)
+      def record_state(entry, home, started, code, timed_out, limit, start_failed: false, signaled: false)
         name = entry['name']
-        sdir = File.join(home, STATE_DIR)
-        FileUtils.mkdir_p(sdir, mode: 0o700)
-        path = File.join(sdir, "#{name}.json")
-        prev = Services.read_json(path, 65_536)
-        prev = {} unless prev.is_a?(Hash)
+        prev = load_runner_state(entry, home)
+        return true if start_failed && prev.key?('pending')
         runs = prev['runs'].is_a?(Integer) ? prev['runs'] + 1 : 1
         failures = code == 0 ? 0 : (prev['failures'].is_a?(Integer) ? prev['failures'] + 1 : 1)
-        state = {
-          'format' => FORMAT, 'name' => name, 'commit' => entry['commit'],
-          'last_start' => started, 'last_end' => Services.now_iso,
-          'last_exit' => code, 'timeout' => timed_out, 'limit' => limit,
-          'runs' => runs, 'failures' => failures, 'start_failed' => start_failed
-        }
-        Services.atomic_write(path, JSON.generate(state) + "\n", 0o600)
+        now = Time.now.utc
+        state = prev.dup
+        state['format'] = FORMAT
+        state['name'] = name
+        state['commit'] = entry['commit']
+        state['last_start'] = started
+        state['timeout'] = timed_out
+        state['limit'] = limit
+        state['runs'] = runs
+        state['failures'] = failures
+        state['start_failed'] = start_failed
+        state['definition'] = definition_digest(entry)
+        uncertain = entry['when_kind'] != 'always' && !start_failed && (timed_out || signaled)
+        if uncertain
+          pending = prev['pending'].is_a?(Hash) ? prev['pending'].dup : nil
+          if pending
+            pending['reason'] = timed_out ? 'timeout' : 'signal'
+            pending['exit'] = code
+            pending['next'] = RECONCILE_ACTION
+            state['pending'] = pending
+          end
+          state['last_end'] = prev['last_end'] if prev['last_end'].is_a?(String)
+          state['last_exit'] = prev['last_exit'] if prev['last_exit'].is_a?(Integer)
+          write_runner_state(entry, home, state)
+          level = timed_out ? 'warning' : 'error'
+          text = timed_out ? "service #{name} timed out" : "service #{name} exited #{code}"
+          Services.append_log(log_file(home), name, level, text, runs.to_s)
+          return true
+        end
+        state['last_end'] = Services.now_iso
+        state['last_exit'] = code
+        state.delete('pending')
+        if entry['when_kind'] == 'always' && !start_failed
+          started_at = parse_iso_time(started)
+          elapsed = started_at ? now - started_at : 0.0
+          rapid = prev['rapid_exits'].is_a?(Integer) ? prev['rapid_exits'] : 0
+          rapid = elapsed <= RAPID_EXIT_SECONDS ? rapid + 1 : 0
+          state['rapid_exits'] = rapid
+          if code == 0 && rapid >= CRASH_LIMIT
+            failures = 0
+            state['failures'] = 0
+          end
+          if code != 0 || rapid >= CRASH_LIMIT
+            if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
+              state['crash_loop'] = true
+              state['unready'] = true
+              state['cause'] = "service exited immediately after each start (exit #{code})"
+              state.delete('restart_after')
+            else
+              level = [failures, rapid].max
+              index = level - 1
+              index = 0 if index < 0
+              index = CRASH_BACKOFF.length - 1 if index >= CRASH_BACKOFF.length
+              delay = CRASH_BACKOFF[index]
+              state['restart_after'] = Services.iso(now + delay)
+              state.delete('crash_loop')
+              state.delete('unready')
+              state.delete('cause')
+            end
+          else
+            state.delete('crash_loop')
+            state.delete('unready')
+            state.delete('cause')
+            state.delete('restart_after')
+          end
+        end
+        write_runner_state(entry, home, state)
         level = code == 0 ? 'info' : (timed_out ? 'warning' : 'error')
         text = if start_failed
                  "service #{name} did not start (exit #{code})"
@@ -2182,6 +3701,7 @@ module UG
                  "service #{name} exited #{code}"
                end
         Services.append_log(log_file(home), name, level, text, runs.to_s)
+        true
       rescue StandardError
         nil
       end

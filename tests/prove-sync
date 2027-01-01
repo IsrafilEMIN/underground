@@ -801,7 +801,7 @@ verify_installed() {
   if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
     die "installed bin folder is not root 755"
   fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service; do
+  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
     if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
       die "installed command $p is missing or not root 555"
     fi
@@ -809,7 +809,7 @@ verify_installed() {
   if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
     die "installed lib folder is not root 755"
   fi
-  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb; do
+  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb client_adapter.rb public_reader.rb; do
     if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
       die "installed library $p is missing or not root 444"
     fi
@@ -1278,9 +1278,42 @@ YAML
   ok "push delivered commit $(short "$c1") to the agent home"
 }
 
+approve_withdrawal() {
+  local before plan out rc deadline
+  before=$(current_target)
+  deadline=$((SECONDS + 30))
+  while :; do
+    rc=0
+    out=$("$folder/bin/ug-sync" --check --json --config "$sync_config" 2>"$work/check-withdraw.err") || rc=$?
+    (( rc == 75 )) || break
+    (( SECONDS < deadline )) || die 'ug-sync --check stayed busy' 75
+    sleep 1
+  done
+  if (( rc != 0 )); then
+    die "ug-sync --check failed with exit $rc: $out $(<"$work/check-withdraw.err")" "$rc"
+  fi
+  plan=$(printf '%s' "$out" | "$RUBY" -rjson -e 'd=JSON.parse(STDIN.read); print((d["withdrawal"]||{})["plan_id"].to_s)') ||
+    die "cannot read the withdrawal plan id"
+  if [[ ! $plan =~ ^[0-9a-f]{64}$ ]]; then
+    die 'ug-sync --check did not return a withdrawal plan id'
+  fi
+  if [[ $(current_target) != "$before" ]]; then
+    die 'ug-sync --check changed the current link'
+  fi
+  rc=0
+  run_setup "$work/approve-withdrawal.log" --config "$sync_config" --approve-withdrawal "$plan" || rc=$?
+  if (( rc != 0 )); then
+    die "ug-setup --approve-withdrawal failed with exit $rc" "$rc"
+  fi
+  if [[ $(current_target) != "$before" ]]; then
+    die 'ug-setup --approve-withdrawal delivered before the next sync'
+  fi
+  ok "owner-approved withdrawal recorded (plan ${plan:0:12})"
+}
+
 delete_delivery() {
   local c2 value
-  step "Delete the new placed file; launchd removes its link"
+  step "Withdraw the new placed file with owner approval; launchd removes its link"
   /bin/rm -f "$checkout/items/next.txt" || die "cannot remove the next proof file"
   cat >"$checkout/places.yml" <<'YAML' || die "cannot write places.yml"
 places:
@@ -1293,6 +1326,7 @@ YAML
   chmod 600 "$checkout/places.yml" || die "cannot protect places.yml"
   c2=$(commit_and_push "remove next file") || die "cannot commit and push the deletion"
   [[ $c2 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
+  approve_withdrawal
   wait_status_ok "$c2"
   if ! agent_absent "$agent_home/.proof-sync-next.txt"; then
     die "the deleted item link is still in the agent home"
@@ -1551,7 +1585,7 @@ rewritten_history() {
 
 empty_places() {
   local c6
-  step "Push the empty-link proof places.yml (proof marker only); links are removed"
+  step "Withdraw all links with owner approval; the proof marker stays placed"
   cat >"$checkout/places.yml" <<'YAML' || die "cannot write the empty-link places.yml"
 places:
   - from: proof-sync/marker.txt
@@ -1562,6 +1596,7 @@ YAML
   c6=$(commit_and_push "remove all home links") || die "cannot commit and push the empty-link places"
   [[ $c6 =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id" 1
   previous_commit=$c6
+  approve_withdrawal
   wait_status_ok "$c6"
   if ! agent_absent "$agent_home/.proof-sync-appear.txt" || ! agent_absent "$agent_home/.proof-sync-next.txt" || ! agent_absent "$agent_home/.proof-sync-main-only.txt"; then
     die "a proof link remains in the agent home after the empty-link places.yml"
