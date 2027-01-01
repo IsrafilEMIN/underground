@@ -2709,4 +2709,72 @@ YAML
   cp_run 0
   cp_ok
   assert_eq 'a' "$(<"$CP_STORE/$CP_COMMIT/a.txt")" 'values without tokens keep the source bytes'
+
+t_74_2() {
+  cp_fixture
+  local marker=KEYVALUE-SERVICE-SECRET-74-2
+  printf '%s\n' "$marker" >"$CP_KEYS/api-token"
+  chmod 600 "$CP_KEYS/api-token"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'places: []\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC/services.yml"
+  printf '    secret_env:\n      TOKEN: api-token\n' >>"$CP_SRC/services.yml"
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"readable"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_ok
+  local key=$CP_STORE/keys/api-token
+  assert_eq "$marker" "$(<"$key")" 'the service secret key is copied to the store'
+  assert_eq 600 "$(stat -f '%Lp' "$key")" 'the service secret key file is owner only'
+  assert_eq " 0: user:$CP_ME allow read" "$(/bin/ls -le "$key" | sed '1d')" \
+    'the service secret key grants read to the agent'
+  local body
+  body=$(<"$CP_DATA/services/$CP_COMMIT.json")
+  [[ $body != *"$marker"* ]] || fail 'the service secret value leaked to the services manifest'
+  assert_contains 'api-token' "$body" 'the services manifest names the opaque key'
+  printf 'format: 1\ntools: []\n' >"$CP_SRC2/tools.yml"
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC2/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC2/services.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  [[ ! -e $key ]] || fail 'a dropped service secret key stays in the store'
+}
+
+t_74_3() {
+  cp_fixture
+  printf 'VALUE-74-3\n' >"$CP_KEYS/api-token"
+  chmod 600 "$CP_KEYS/api-token"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'places: []\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC/services.yml"
+  printf '    secret_env:\n      TOKEN: api-token\n' >>"$CP_SRC/services.yml"
+  export CP_GRANTS='{}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'an undeclared service secret is refused'
+  assert_contains 'services.yml: key not granted' "$(cp_err_field message)" \
+    'the refusal names services.yml'
+  assert_contains 'ask owner to grant opaque key' "$(cp_err_field action)" \
+    'the refusal asks for a grant'
+  [[ ! -e $CP_STORE/keys/api-token && ! -e $CP_STORE/current ]] ||
+    fail 'a refused service secret reached the store'
+  export CP_GRANTS='{"api-token":{"audience":"other","access":"readable"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'a service secret for another audience is refused'
+  assert_contains 'mismatched audience' "$(cp_err_field message)" 'the audience mismatch is named'
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"mediated"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'a mediated service secret is refused'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" \
+    'the mediated refusal is named'
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"readable"}}'
+  cp_run 1 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_ok
+  [[ ! -e $CP_STORE/keys/api-token ]] || fail 'a check preview wrote a service secret key'
 }

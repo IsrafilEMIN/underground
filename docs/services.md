@@ -44,6 +44,19 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `allowed_args` | For `when: on call` only: up to 50 regular expressions. Each extra argument must match one expression in full, regardless of position. In the example, job names must start with a letter or digit so an unknown flag cannot match a name. |
 | `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
 | `env` | Optional map of at most 100 short environment variables (`[A-Za-z_][A-Za-z0-9_]*` names, printable values up to 500 characters). Code-loading variables are checked at launch like native settings; an untrusted code search path is refused with `77` (`untrusted code search path`, action `remove the untrusted code search path`). |
+| `secret_env` | Optional map of at most 100 environment variables to opaque host secret grant key names; see below. |
+
+### Service secrets
+
+`secret_env` maps environment variable names to opaque keys in the host `secret_grants` map, for
+example `secret_env: {API_TOKEN: api-token}`. Each key must be a readable grant for the account or
+the literal audience `agent`; undeclared, revoked, expired, mediated, owner_only and other-audience
+grants are refused at sync (`77`/`78`, message prefixed `services.yml:`). The sync prepares the key
+in `<folder>/config/keys/<name>` with the agent read ACL, and `ug-run` reads the key bytes into the
+named environment variables before the child starts, without the trailing newline. The key is
+removed when the declaration or grant goes away. A missing or empty key refuses the start with `78`;
+an open, symlinked or unsafe key or key folder refuses it with `77`. Secret values never enter
+manifests, logs, status or error text.
 
 ### Missed scheduled runs
 

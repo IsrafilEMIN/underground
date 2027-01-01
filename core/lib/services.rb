@@ -13,6 +13,7 @@ require_relative 'schema'
 require_relative 'launchd'
 require_relative 'process'
 require_relative 'schedule'
+require_relative 'secrets'
 
 module UG
   module Services
@@ -21,7 +22,7 @@ module UG
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     DIGEST_RE = /\A[0-9a-f]{64}\z/.freeze
-    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env missed].freeze
+    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env secret_env missed].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
     PLIST_HEADER = [
       '<?xml version="1.0" encoding="UTF-8"?>',
@@ -261,6 +262,21 @@ module UG
             env[key] = value
           end
         end
+        secret_env = nil
+        if raw.key?('secret_env')
+          secret_raw = raw['secret_env']
+          unless secret_raw.is_a?(Hash) && secret_raw.length <= 100
+            bad.call('secret_env must be a map of at most 100 environment variables')
+          end
+          secret_env = {}
+          secret_raw.each do |key, name|
+            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
+                 name.is_a?(String) && UG::KEY_NAME_RE.match?(name)
+            bad.call('secret_env entries must name an environment variable and a granted key') unless ok
+            bad.call("secret_env #{key} repeats env") if env && env.key?(key)
+            secret_env[key] = name
+          end
+        end
         entry = {
           'name' => name, 'run' => run, 'as' => as, 'when' => when_raw, 'when_kind' => schedule['kind'],
           'interval' => schedule['interval'], 'calendar' => schedule['calendar'], 'requires' => requires,
@@ -268,6 +284,7 @@ module UG
         }
         entry['missed'] = missed if missed
         entry['env'] = env if env
+        entry['secret_env'] = secret_env if secret_env
         entry
       end
     end
@@ -408,7 +425,8 @@ module UG
 
     def self.service_definition_digest(entry, job_digest = nil)
       return nil unless entry.is_a?(Hash)
-      fields = %w[name run as when when_kind interval calendar requires route upstream allowed_args limit env missed]
+      fields = %w[name run as when when_kind interval calendar requires route upstream
+                  allowed_args limit env secret_env missed]
       definition_payload(entry, fields, job_digest)
     end
 
@@ -441,6 +459,7 @@ module UG
         'requires' => requires, 'log' => spec['log'], 'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
       data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
+      data['secret_env'] = spec['secret_env'] if spec['secret_env'].is_a?(Hash) && !spec['secret_env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
     end
 
@@ -642,6 +661,9 @@ module UG
                              values: { type: 'string', pattern: ->(version) { Tools.valid_version?(version) } } },
         'env' => { type: 'map', max: 100, key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
                    values: PRINTABLE_SPEC.merge(max: 500) },
+        'secret_env' => { type: 'map', max: 100,
+                          key: { type: 'string', pattern: /\A[A-Za-z_][A-Za-z0-9_]*\z/ },
+                          values: { type: 'string', pattern: UG::KEY_NAME_RE } },
         'requires' => {
           type: 'map', allow_nil: true,
           fields: {
@@ -806,6 +828,7 @@ module UG
           item = ITEM_FIELDS.each_with_object({}) { |key, out| out[key] = built[key] }
           item['allowed_args'] ||= []
           item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
+          item['secret_env'] = built['secret_env'] if built['secret_env'].is_a?(Hash) && !built['secret_env'].empty?
           item['tool_versions'] = built['tool_versions'] if built['tool_versions']
           if %w[every at].include?(built['when_kind'])
             item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
@@ -920,6 +943,7 @@ module UG
           spec['missed'] = %w[skip coalesce].include?(entry['missed']) ? entry['missed'] : 'skip'
         end
         spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
+        spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?
         spec['tool_versions'] = versions unless versions.empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
@@ -1854,6 +1878,19 @@ module UG
         true
       end
 
+      def secret_environment(entry)
+        map = entry['secret_env']
+        return {} unless map.is_a?(Hash)
+        store = File.join(@root, 'config')
+        map.each_with_object({}) do |(key, name), out|
+          unless key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && name.is_a?(String)
+            raise UG::Error.new(78, 'service-settings', 'the service secret declaration is invalid',
+                                'run ug-sync and try again')
+          end
+          out[key] = UG::Secrets.read_store_key(store, name)
+        end
+      end
+
       def append_log(home, name, level, text, run)
         path = @role == 'owner' ? File.join(@root, 'owner', 'log.jsonl') : File.join(home, LOG_PATH)
         Services.append_log(path, name, level, text, run)
@@ -1972,6 +2009,7 @@ module UG
             env[key] = value if key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) && Services.text?(value)
           end
         end
+        env = env.merge(secret_environment(entry))
         env = env.merge(confine['env']) if confine
         check_launch_code_search!(entry, argv, env, home)
         pending = record_intent(entry, home, started, decision ? decision['updates'] : nil)
@@ -2057,7 +2095,8 @@ module UG
       def definition_digest(entry)
         value = entry['definition_digest']
         return value if value.is_a?(String) && DIGEST_RE.match?(value)
-        fields = %w[name as when_kind interval calendar argv paths limit allowed_args requires route upstream env missed].sort
+        fields = %w[name as when_kind interval calendar argv paths limit allowed_args requires route
+                    upstream env secret_env missed].sort
         job = entry['when_kind'] == 'always' ? entry['job_digest'] : nil
         Services.definition_payload(entry, fields, job)
       end

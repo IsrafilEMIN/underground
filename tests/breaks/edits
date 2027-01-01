@@ -5966,3 +5966,34 @@
 @ 73.4 core/lib/places.rb
 -        settings_error!("places.yml: values file #{safe_field(rel)} #{text}")
 +        doc = {}
+
+@ 74.1 core/lib/services.rb
+-            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
+-                 name.is_a?(String) && UG::KEY_NAME_RE.match?(name)
++            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
++                 name.is_a?(String)
+
+@ 74.2 core/lib/places.rb
+-      service_secret_keys(services).each do |name|
+-        next if prepare_keys.key?(name)
+-        UG::Secrets.ensure_not_revoked!(@data, name)
+-        prepare_keys[name] = read_key(name)
+-      end
+
+@ 74.3 core/lib/places.rb
+-      service_secret_keys(services).each { |name| authorize_service_key!(name, owner_only) }
+
+@ 74.4 core/lib/services.rb
+-        env = env.merge(secret_environment(entry))
++        env = env.merge({})
+
+@ 74.5 core/lib/secrets.rb
+-      secret_error!(78, 'secret-settings', 'the service secret is missing',
+-                    'ask the owner to grant the key and run ug-sync') if st.nil?
+
+@ 74.6 core/lib/secrets.rb
+-      status = file_status(path, uid: nil, mask: 0o077, max: SECRET_MAX)
++      status = file_status(path, uid: nil, mask: 0, max: SECRET_MAX)
+
+@ 74.7 core/lib/services.rb
+-        spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?

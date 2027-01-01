@@ -583,6 +583,7 @@ module UG
       owner_only = manifest[:owner_only]
       recovery_files = manifest[:recovery_files] || []
       services = UG::Services.parse_services(source, tools, owner_only)
+      service_secret_keys(services).each { |name| authorize_service_key!(name, owner_only) }
       tool_dependents = tool_dependents_for(@tools_info[:list], entries, services)
       owner_real = owner_only.map { |name| Paths.real_path(File.join(source, name)) }.compact
       scan_source_for_secrets!(source, recovery_files, owner_only)
@@ -702,6 +703,11 @@ module UG
         next unless plan[:kind] == :key && !plan[:held]
         UG::Secrets.ensure_not_revoked!(@data, plan[:name])
         prepare_keys[plan[:name]] = read_key(plan[:name])
+      end
+      service_secret_keys(services).each do |name|
+        next if prepare_keys.key?(name)
+        UG::Secrets.ensure_not_revoked!(@data, name)
+        prepare_keys[name] = read_key(name)
       end
       keep_keys = (prepare_keys.keys + preserved_keys).sort.uniq
       keep_folds = keep_keys.map { |name| fold_path(name) }
@@ -2283,6 +2289,33 @@ module UG
       owner_real.each do |owner|
         unsafe!('places.yml: a place reaches an owner_only item') if real && Paths.under?(real, owner)
       end
+    end
+
+    def service_secret_keys(services)
+      Array(services).flat_map do |service|
+        map = service.is_a?(Hash) ? service['secret_env'] : nil
+        map.is_a?(Hash) ? map.values : []
+      end.select { |name| name.is_a?(String) }.uniq.sort
+    end
+
+    def authorize_service_key!(name, owner_only)
+      state = @secret_state ||= UG::Secrets.load_state(@data)
+      grant = begin
+        UG::Secrets.active_grant(@config, @data, name, caller: @agent, state: state)
+      rescue UG::Error => error
+        raise UG::Error.new(error.code, error.id, "services.yml: #{error.message}", error.action)
+      end
+      mediated = @owner_secret_names.include?(name) || grant['access'] != 'readable' ||
+                 %w[owner mediated mediated_access owner_only].include?(grant['audience'].to_s) ||
+                 owner_only.any? do |item|
+                   folded = fold_path(item)
+                   folded == fold_path(name) || File.basename(folded) == fold_path(name)
+                 end
+      unsafe!('services.yml: owner_only cannot be placed', 'use mediated operation') if mediated
+      if grant['file'].nil? && @key_dir.nil?
+        settings_error!('services.yml: a key place needs key_dir in the host settings')
+      end
+      grant
     end
 
     def authorize_key!(name, owner_only)

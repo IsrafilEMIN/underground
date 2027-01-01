@@ -2851,3 +2851,140 @@ RUBY
 ) || fail "the final output drain failed: $out"
   assert_eq 'left-in-pipe' "$out" 'output still in the pipe after the child exits is kept'
 }
+
+s74_service() {
+  printf '[{"name":"ask","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,'
+  printf '"argv":["%s"],"paths":["%s"],"secret_env":{"TOKEN":"api-token"},' "$1" "$1"
+  printf '"enabled":true,"held":false}]'
+}
+
+s74_prog() {
+  cat >"$SV_ROOT/prog.sh" <<'SH'
+#!/bin/sh
+printf '[%s]\n' "${TOKEN-}"
+exit 0
+SH
+  chmod 755 "$SV_ROOT/prog.sh"
+}
+
+t_74_1() {
+  sv_fixture
+  local base=$'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n'
+  sv_parse_services "${base}"$'    secret_env:\n      TOKEN: api-token\n'
+  sv_parse_ok 'a service with secret_env'
+  local token
+  token=$(printf '%s' "$sv_parse_out" |
+    /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["secret_env"]["TOKEN"]')
+  assert_eq api-token "$token" 'the secret_env map is preserved'
+  sv_parse_services "${base}"$'    secret_env:\n      TOKEN: ../escape\n'
+  sv_parse_bad 78 'an unsafe secret grant name'
+  sv_parse_services "${base}"$'    secret_env:\n      BAD-NAME: api-token\n'
+  sv_parse_bad 78 'an invalid secret environment name'
+  sv_parse_services "${base}"$'    env:\n      TOKEN: plain\n    secret_env:\n      TOKEN: api-token\n'
+  sv_parse_bad 78 'a secret_env key that repeats env'
+  sv_parse_services "${base}"$'    secret_env: [api-token]\n'
+  sv_parse_bad 78 'secret_env that is not a map'
+}
+
+t_74_4() {
+  sv_runner_fixture
+  local marker=SERVICE-SECRET-74-4
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  printf '%s\n' "$marker" >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  sv_runner_run "$svc" ask
+  assert_eq 0 "$SV_RUN_RC" "service secret env starts the service ($(<"$SV_T/run.err"))"
+  assert_eq "[$marker]" "$(<"$SV_T/run.out")" \
+    'the service receives the secret as an environment variable'
+  local state=$SV_AGENT_HOME/.local/state/underground/services/ask.json
+  local log=$SV_AGENT_HOME/.local/state/underground/log.jsonl
+  [[ $(<"$state") != *"$marker"* ]] || fail 'the service secret leaked to the service state'
+  [[ ! -e $log || $(<"$log") != *"$marker"* ]] || fail 'the service secret leaked to the log'
+}
+
+t_74_5() {
+  sv_runner_fixture
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  sv_runner_run "$svc" ask
+  assert_eq 78 "$SV_RUN_RC" 'a missing service secret key is refused'
+  assert_contains 'the service secret is missing' "$(<"$SV_T/run.err")" \
+    'the missing service secret message is shown'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started without its secret key'
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  : >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 78 "$SV_RUN_RC" 'an empty service secret key is refused'
+  assert_contains 'the service secret is empty' "$(<"$SV_T/run.err")" \
+    'the empty service secret message is shown'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with an empty secret key'
+}
+
+t_74_6() {
+  sv_runner_fixture
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  printf 'UNSAFE-74-6\n' >"$SV_STORE/keys/api-token"
+  chmod 644 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'an open service secret key is refused'
+  assert_contains 'the service secret is not a closed owner file' "$(<"$SV_T/run.err")" \
+    'the open key refusal names the file check'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with an open secret key'
+  chmod 600 "$SV_STORE/keys/api-token"
+  mv "$SV_STORE/keys/api-token" "$SV_T/plain-token"
+  ln -s "$SV_T/plain-token" "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'a symlinked service secret key is refused'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with a symlinked secret key'
+  rm -f "$SV_STORE/keys/api-token"
+  chmod 777 "$SV_STORE/keys"
+  printf 'OPEN-DIR\n' >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'a writable key store folder is refused'
+  assert_contains 'the secret key store is not safe' "$(<"$SV_T/run.err")" \
+    'the open key store refusal names the check'
+}
+
+t_74_7() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  local json
+  json=$(sv_service_json one always agent)
+  json=$(printf '%s' "$json" | /usr/bin/ruby -rjson -e '
+    d = JSON.parse(STDIN.read)
+    d["services"][0]["secret_env"] = { "TOKEN" => "api-token" }
+    puts JSON.generate(d)
+  ')
+  sv_manifest "$SV_COMMIT" "$json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  local item
+  item=$(sv_runtime_item "$SV_STORE/services-agent.json" one)
+  assert_eq api-token "$(printf '%s' "$item" | sv_jget secret_env TOKEN)" \
+    'the agent runtime manifest keeps the secret_env declaration'
+  local digest1
+  digest1=$(printf '%s' "$item" | sv_jget definition_digest)
+  json=$(printf '%s' "$json" | /usr/bin/ruby -rjson -e '
+    d = JSON.parse(STDIN.read)
+    d["services"][0]["secret_env"] = { "TOKEN" => "other-token" }
+    puts JSON.generate(d)
+  ')
+  sv_manifest "$SV_COMMIT" "$json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  item=$(sv_runtime_item "$SV_STORE/services-agent.json" one)
+  assert_eq other-token "$(printf '%s' "$item" | sv_jget secret_env TOKEN)" \
+    'a changed secret_env declaration reaches the runtime manifest'
+  [[ $(printf '%s' "$item" | sv_jget definition_digest) != "$digest1" ]] ||
+    fail 'a changed secret_env declaration kept the same definition digest'
+}
