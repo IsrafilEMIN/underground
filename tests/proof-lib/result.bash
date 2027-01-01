@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 
 proof_step() {
-  local label=$1 expected=$2 rc=0 last
+  local label=$1 expected=$2 rc=0 last reason
   shift 2
   printf '\n%s starting %s\n' "$(date -u +%FT%TZ)" "$label"
   "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
@@ -9,7 +9,12 @@ proof_step() {
   if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
   printf '%s\t%s\t%s\n' "$label" "$rc" "$(date -u +%FT%TZ)" >>"$work/results.tsv"
   if (( rc != 0 )); then
-    printf 'FAIL %s (exit %s); stopped. Private results: %s\n' "$label" "$rc" "$work" >&2
+    reason=$(/usr/bin/awk '/^(FAIL|ASSERT-FAILED)(:| |$)/ { print; exit }' "$work/$label.log")
+    if [[ -z $reason ]]; then
+      reason="expected [$expected], last line [$last]"
+    fi
+    printf 'FAIL %s (exit %s): %s; stopped. Private results: %s\n' \
+      "$label" "$rc" "$reason" "$work" >&2
     return "$rc"
   fi
 }

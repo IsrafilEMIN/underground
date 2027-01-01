@@ -5813,3 +5813,26 @@
 @ 47.95 core/lib/recovery.rb
 -      if state && out.key?('held')
 +      if false
+
+@ 50.104 tests/prove-services
+-            approve_err=$( ( ps_approve_withdrawal ) 2>&1 >/dev/null ) || approve_rc=$?
++            ps_approve_withdrawal >/dev/null 2>&1 || approve_rc=$?
+
+@ 50.105 tests/prove-services
+-        if ! ps_wait_unloaded agent "underground.svc.$name" 10; then
+-          printf 'cannot confirm removal of agent job %s\n' "$name" >&2
+-          bad=1
+-          agent_ok=0
+-        else
++        if ! ps_wait_unloaded agent "underground.svc.$name" 10; then
++          printf 'cannot confirm removal of agent job %s\n' "$name" >&2
++          return 1
++        else
+
+@ 49.46 tests/proof-lib/result.bash
+-    if [[ -z $reason ]]; then
+-      reason="expected [$expected], last line [$last]"
+-    fi
++    if false; then
++      reason="expected [$expected], last line [$last]"
++    fi

@@ -312,3 +312,177 @@ YAML
   /usr/bin/ruby -rjson -e 'ls=File.read(ARGV[0]).lines.map{|l| JSON.parse(l)}; exit 1 unless ls.length==2 && ls[0]["event"]=="begin" && ls[1]["event"]=="end" && ls[1]["id"]=="service:pfail"' "$alerts" ||
     fail 'sync after recovery ends the service alert'
 }
+
+t_50_104() {
+  ug_mktemp_dir
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    local t=$UG_TMPDIR calls=$UG_TMPDIR/calls checkout=$UG_TMPDIR/checkout rc=0
+    mkdir -p "$checkout/.git" || exit 91
+    printf 'format: 1\nservices: []\n' >"$checkout/services.yml" || exit 92
+    PS_WORK=$t
+    PS_RUNTIME_OWNED=1
+    PS_RUNTIME_INSTALLED=1
+    PS_CHECKOUT=$checkout
+    PS_LAST_COMMIT=''
+    ps_runtime_is_ours() { return 0; }
+    ps_stop_lock_helper() { printf 'lock\n' >>"$calls"; }
+    ps_disable_all_services() { printf 'disable\n' >>"$calls"; }
+    ps_stop_fixture_jobs() { printf 'fixtures %s\n' "${1:-none}" >>"$calls"; }
+    ps_stop_fixture_markers() { printf 'markers\n' >>"$calls"; }
+    pd_stop_holder() { printf 'holder\n' >>"$calls"; }
+    svc_fail=none
+    svc_approve=0
+    svc_wait=0
+    ps_git() {
+      local args="$*"
+      printf 'git %s\n' "$args" >>"$calls"
+      case $args in
+        *" add -A"*) [[ $svc_fail != add ]] || return 1 ;;
+        *" diff --cached --quiet"*) return 1 ;;
+        *" commit "*) [[ $svc_fail != commit ]] || return 1 ;;
+        *" push "*) [[ $svc_fail != push ]] || return 1 ;;
+        *" rev-parse HEAD"*) printf '0123456789abcdef0123456789abcdef01234567\n' ;;
+      esac
+      return 0
+    }
+    ps_approve_withdrawal() {
+      printf 'approve\n' >>"$calls"
+      if (( svc_approve == 0 )); then
+        printf 'FAIL: withdrawal plan is missing\n' >&2
+        exit 2
+      fi
+    }
+    ps_wait_status_ok() {
+      printf 'wait %s %s\n' "$#" "${2:-default}" >>"$calls"
+      if (( svc_wait == 0 )); then
+        printf 'FAIL: timed out waiting for status\n' >&2
+        return 124
+      fi
+    }
+    : >"$calls"
+    ps_cleanup_services 2>"$t/err" || rc=$?
+    assert_eq 1 "$rc" 'cleanup fails when withdrawal approval exits'
+    assert_contains 'proof cleanup: withdrawal approval failed (exit 2)' "$(<"$t/err")" \
+      'cleanup reports the approval failure'
+    assert_contains 'FAIL: withdrawal plan is missing' "$(<"$t/err")" \
+      'cleanup keeps the approval diagnostics'
+    assert_eq 'lock disable fixtures holder markers' \
+      "$(/usr/bin/awk 'NR <= 5 { printf "%s%s", (NR > 1 ? " " : ""), $1 }' "$calls")" \
+      'cleanup stops services and holder before removing markers'
+    assert_contains 'fixtures --keep-markers' "$(<"$calls")" \
+      'cleanup defers marker removal until the holder check'
+    if /usr/bin/grep -q '^wait ' "$calls"; then exit 93; fi
+
+    svc_fail=push
+    svc_approve=1
+    : >"$calls"
+    rc=0
+    ps_cleanup_services 2>"$t/err" || rc=$?
+    assert_eq 1 "$rc" 'cleanup fails when the cleanup push fails'
+    assert_contains 'proof cleanup: cannot push the empty services.yml' "$(<"$t/err")" \
+      'cleanup reports the push failure'
+    if /usr/bin/grep -q '^approve$' "$calls"; then exit 94; fi
+    if /usr/bin/grep -q '^wait ' "$calls"; then exit 95; fi
+    assert_contains 'fixtures --keep-markers' "$(<"$calls")" \
+      'cleanup still stopped fixtures after a push failure'
+
+    svc_fail=none
+    svc_approve=1
+    svc_wait=0
+    : >"$calls"
+    rc=0
+    ps_cleanup_services 2>"$t/err" || rc=$?
+    assert_eq 1 "$rc" 'cleanup fails when delivery is not confirmed'
+    assert_contains 'proof cleanup: delivery of' "$(<"$t/err")" \
+      'cleanup reports the missing delivery confirmation'
+    assert_contains 'wait 1 default' "$(<"$calls")" \
+      'cleanup waits with the normal status deadline'
+
+    svc_wait=1
+    : >"$calls"
+    rc=0
+    ps_cleanup_services 2>"$t/err" || rc=$?
+    assert_eq 0 "$rc" 'cleanup succeeds when delivery is confirmed'
+  ) || fail 'service proof cleanup failure-path check failed'
+}
+
+t_50_105() {
+  ug_mktemp_dir
+  (
+    source "$UG_REPO_ROOT/tests/prove-services" || exit 90
+    local t=$UG_TMPDIR calls=$UG_TMPDIR/calls owner=$UG_TMPDIR/owner agent=$UG_TMPDIR/agent rc=0 n
+    local ostate=$owner/.local/state/underground/services
+    local astate=$agent/.local/state/underground/services
+    mkdir -p "$ostate" "$astate" "$agent/Library/LaunchAgents" || exit 91
+    for n in ptick pat; do
+      : >"$ostate/$n.json"
+      : >"$ostate/$n.log"
+      : >"$ostate/$n.lock"
+    done
+    for n in atick aone; do
+      : >"$astate/$n.json"
+      : >"$astate/$n.log"
+      : >"$astate/$n.lock"
+    done
+    : >"$ostate/proof-services-resource.marker"
+    : >"$ostate/proof-services-holder.marker"
+    : >"$ostate/proof-services-old.marker"
+    PS_FIXTURE_OWNED=1
+    PS_SSH_OPEN=1
+    PS_OWNER_UID=$(/usr/bin/id -u)
+    PS_ACCOUNT_UID=501
+    PS_OWNER_HOME=$owner
+    PS_AGENT_HOME=$agent
+    PS_FIXTURE_NAMES=(atick aone ptick pat)
+    ps_owner_plist_is_ours() { return 1; }
+    ps_manifest_has_service() { return 1; }
+    ps_agent_plist_is_ours() {
+      [[ $2 == atick || $2 == aone ]]
+    }
+    ps_agent_capture() {
+      printf 'agent %s\n' "$1" >>"$calls"
+      PS_AGENT_RC=0
+      return 0
+    }
+    ps_agent_sh() {
+      printf 'agent-sh %s\n' "$1" >>"$calls"
+      PS_AGENT_RC=0
+      return 0
+    }
+    ps_wait_unloaded() {
+      printf 'wait-unloaded %s %s\n' "$1" "$2" >>"$calls"
+      [[ $1 != agent || $2 != underground.svc.atick ]]
+    }
+    ps_stop_old_job() { printf 'old\n' >>"$calls"; return 0; }
+    ps_stop_fixture_jobs 2>"$t/err" || rc=$?
+    assert_eq 1 "$rc" 'fixture cleanup reports an unconfirmed agent stop'
+    assert_contains 'cannot confirm removal of agent job atick' "$(<"$t/err")" \
+      'cleanup reports the SSH removal failure'
+    [[ -e $astate/atick.json && -e $astate/atick.log && -e $astate/atick.lock ]] ||
+      fail 'unconfirmed agent job state was removed'
+    [[ ! -e $ostate/ptick.json && ! -e $ostate/ptick.lock && ! -e $ostate/pat.json ]] ||
+      fail 'remaining owner fixture state was not cleaned after the SSH failure'
+    [[ ! -e $ostate/proof-services-resource.marker &&
+       ! -e $ostate/proof-services-holder.marker &&
+       ! -e $ostate/proof-services-old.marker ]] ||
+      fail 'proof markers were not cleaned after the SSH failure'
+    assert_contains 'old' "$(<"$calls")" 'old proof job was cleaned after the SSH failure'
+    assert_contains "$astate/aone.json" "$(<"$calls")" \
+      'later agent state was cleaned after the SSH failure'
+    if /usr/bin/grep -q "$astate/atick.json" "$calls"; then
+      fail 'unconfirmed agent state removal was attempted'
+    fi
+    assert_contains 'agent-sh' "$(<"$calls")" 'agent marker cleanup was attempted'
+
+    : >"$ostate/proof-services-resource.marker"
+    : >"$calls"
+    rc=0
+    ps_stop_fixture_jobs --keep-markers 2>"$t/err" || rc=$?
+    assert_eq 1 "$rc" 'keep-markers cleanup still reports failures'
+    [[ -e $ostate/proof-services-resource.marker ]] || fail 'keep-markers removed a proof marker'
+    if /usr/bin/grep -q '^agent-sh ' "$calls"; then fail 'keep-markers removed agent markers'; fi
+    ps_stop_fixture_markers 2>"$t/err" || fail 'marker cleanup failed after keep-markers'
+    [[ ! -e $ostate/proof-services-resource.marker ]] || fail 'marker cleanup left a proof marker'
+  ) || fail 'service proof fixture SSH cleanup check failed'
+}

@@ -43,7 +43,8 @@ pd_init() {
   ps_init "$@"
   ps_runtime_is_ours || ps_die 'cannot identify proof installation' 77
   PD_WORK=$PS_WORK/installed-guard/driver
-  mkdir -m 700 "$PD_WORK"
+  # A driver run starts with a fresh work folder; only the full services proof makes installed-guard.
+  /bin/mkdir -m 700 "$PS_WORK/installed-guard" "$PD_WORK" || ps_die 'cannot make the driver work folder' 1
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'initial enabled list'
   ps_check_applied_empty
   ps_ensure_owner_state_dir
