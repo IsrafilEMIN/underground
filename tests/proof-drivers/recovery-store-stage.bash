@@ -25,10 +25,17 @@ script=${BASH_SOURCE[0]}
 repo=$(CDPATH='' cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the source tree'
 work=$(mktemp -d /private/tmp/ug-recovery-stage.XXXXXX) || die 'cannot make the proof work folder'
 cleanup() {
+  local rc=$? rm_rc=0 rm_err=''
   if [[ -n ${work:-} && -d $work && $work == /private/tmp/ug-recovery-stage.* ]]; then
-    chmod -R u+w -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
+    chmod -R -- u+w "$work" 2>/dev/null || true
+    rm_err=$(/bin/rm -rf -- "$work" 2>&1) || rm_rc=$?
+    if (( rm_rc != 0 )); then
+      printf 'FAIL C08.51 recovery_store_stage_denied: cannot remove proof work folder %s (exit %s): %s\n' \
+        "$work" "$rm_rc" "$(printf '%s\n' "$rm_err" | /usr/bin/tail -n 20)" >&2
+      if (( rc == 0 )); then rc=1; fi
+    fi
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -46,11 +53,10 @@ printf 'marker\n' >"$root/recovery/state.json" || die 'cannot write the proof st
 chmod 600 "$root/recovery/state.json" || die 'cannot protect the proof state'
 
 cp "$repo/core/bin/ug-recover" "$work/ug/bin/ug-recover" || die 'cannot copy ug-recover'
-cp "$repo/core/lib/recovery.rb" "$repo/core/lib/sync.rb" "$repo/core/lib/tools.rb" \
-  "$repo/core/lib/exit-codes" "$work/ug/lib/" || die 'cannot copy the recovery library'
+cp "$repo/core/lib/"*.rb "$repo/core/lib/exit-codes" "$repo/core/lib/code_search.json" \
+  "$work/ug/lib/" || die 'cannot copy the recovery library'
 chmod 755 "$work/ug/bin/ug-recover" || die 'cannot open the copied ug-recover'
-chmod 644 "$work/ug/lib/recovery.rb" "$work/ug/lib/sync.rb" "$work/ug/lib/tools.rb" \
-  "$work/ug/lib/exit-codes" || die 'cannot open the copied recovery library'
+chmod 644 "$work/ug/lib/"* || die 'cannot open the copied recovery library'
 
 out=''
 if out=$(/usr/bin/sudo -n -u _ugstage /bin/cat "$root/recovery/state.json" 2>/dev/null); then

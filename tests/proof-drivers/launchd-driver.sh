@@ -1,22 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
+pd_script=${BASH_SOURCE[0]}
+[[ $pd_script == */* ]] || pd_script=./$pd_script
+pd_lib=$(cd -P "${pd_script%/*}/../proof-lib" && pwd -P) || exit 70
+# shellcheck source=tests/proof-lib/result.bash
+source "$pd_lib/result.bash" || exit 70
+
 pd_launchd_result() {
-  case $1 in
-    C09.18) expected=scheduled_fresh_result_accepted ;;
-    C09.19) expected=always_fresh_result_accepted ;;
-    C09.20) expected=exit_zero_without_result_rejected ;;
-    C09.21) expected=alive_without_result_rejected ;;
-    C09.22) expected=stale_marker_rejected ;;
-    C09.23) expected=duplicate_receipt_rejected ;;
-    C09.24) expected=mismatched_receipt_rejected ;;
-    C10.12) expected=held_resource_blocked_replacement ;;
-    C10.14) expected=failed_result_rolled_back_old_verified ;;
-    C10.15) expected=alive_no_result_rolled_back_old_verified ;;
-    C10.16) expected=uncertain_shutdown_old_not_restarted ;;
-    C10.20) expected=interrupted_move_rolled_back_verified ;;
-    *) exit 64 ;;
-  esac
+  proof_case_row "$pd_lib/cases/launchd.tsv" "$1" || exit 64
+  expected=$PROOF_CASE_EFFECT
 }
 
 # Both entry points use the same read-only check. Do not load the proof harness here.
@@ -51,11 +44,16 @@ pd_driver() {
       reason='missing --config'
     elif [[ ! -f $config || -L $config || ${config##*/} != proof-host.yml ]]; then
       reason='config must be a plain proof-host.yml file'
-    elif ! /usr/bin/ruby "$dir/../../core/lib/config.rb" "$config" >/dev/null 2>&1; then
-      reason='config.rb validation failed'
     else
-      printf 'ready %s %s: %s\n' "$id" "$expected" "$trigger"
-      exit 0
+      local cfg_out='' cfg_rc=0
+      cfg_out=$(/usr/bin/ruby "$dir/../../core/lib/config.rb" "$config" 2>&1) || cfg_rc=$?
+      if (( cfg_rc != 0 )); then
+        cfg_out=$(printf '%s\n' "$cfg_out" | /usr/bin/tail -n 20 | /usr/bin/tr '\n' ' ')
+        reason="config.rb validation failed (exit $cfg_rc): $cfg_out"
+      else
+        printf 'ready %s %s: %s\n' "$id" "$expected" "$trigger"
+        exit 0
+      fi
     fi
     printf 'skip %s %s: %s; %s\n' "$id" "$expected" "$reason" "$trigger"
     exit 77

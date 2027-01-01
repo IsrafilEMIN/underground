@@ -13,7 +13,7 @@ nf_fw_usage() {
   nf_fw_run "$@"
   assert_eq 64 "$NF_RC" "$what exits 64"
   [[ ! -s $NF_OUT ]] || fail "$what prints no standard output"
-  assert_contains 'usage: ug-firewall policy | probe [--root DIR] | evidence FILE' "$(<"$NF_ERR")" "$what prints the CLI usage"
+  assert_contains 'usage: ug-firewall policy' "$(<"$NF_ERR")" "$what prints the CLI usage"
 }
 
 nf_evidence_valid() {

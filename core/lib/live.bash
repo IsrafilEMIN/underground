@@ -22,8 +22,21 @@ ug_live_paths() {
   done
   while read -r u home; do [[ -n $u && -n $home && $u != "$cfg_name" && $home == /* ]] && printf '%s\n' "$home"; done < <(dscl . -list /Users NFSHomeDirectory 2>/dev/null)
 }
+ug_refuse_plain_file() {
+  local logical=$1 kind=$2 display=$3 p
+  p=$(ug_path "$logical"); [[ -e $p || -L $p ]] || return 0
+  if (( ug_record_present )) && ug_record_has "$kind $logical"; then [[ -f $p && ! -L $p ]] || ug_refuse 77 "$display is not a plain file"; else ug_refuse 77 "$display already exists and the record does not name it"; fi
+}
+# The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
+ug_refuse_anchor_conflicts() {
+  local a=$1 line
+  while IFS= read -r line; do
+    [[ -n $line && $line != "$a" && $line != "${a%/*}" ]] || continue
+    ug_names_conflict "$a" "$line" && ug_refuse 77 "anchor $a conflicts with existing anchor $line"
+  done <<<"$2"
+}
 ug_plan_refusal_checks() {
-  local logical rel parent canon_code entry uid gid logical_fs f home folder keys_dir keys_file pfconf record recorded sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode fw_conf fw_loader
+  local logical logical_fs parent canon_code entry f home folder keys_dir keys_file pfconf record sshfile rules anchors line live_rules port owner_mode rc=0 fw_mode spec
   local -a live=()
   while IFS= read -r entry; do [[ -n $entry ]] && live+=("$entry"); done < <(ug_live_paths)
   ug_record_present=0
@@ -36,17 +49,8 @@ ug_plan_refusal_checks() {
     if printf '%s\n' "$anchors" | grep -qxF -- "$ug_live_anchor"; then ug_refuse 77 "live anchor $ug_live_anchor is present; production firewall requires the live installation removed"; fi
     if printf '%s\n' "$anchors" | grep -qxF -- "$ug_anchor"; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
   fi
-  # The parent com.apple belongs to macOS: /etc/pf.conf reads every anchor below it.
-  while IFS= read -r line; do
-    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
-    ug_names_conflict "$ug_anchor" "$line" && ug_refuse 77 "anchor $ug_anchor conflicts with existing anchor $line"
-  done <<<"$anchors"
-  if [[ $fw_mode == production ]]; then
-    while IFS= read -r line; do
-      [[ -n $line && $line != "$ug_prod_anchor" && $line != "${ug_prod_anchor%/*}" ]] || continue
-      ug_names_conflict "$ug_prod_anchor" "$line" && ug_refuse 77 "anchor $ug_prod_anchor conflicts with existing anchor $line"
-    done <<<"$anchors"
-  fi
+  ug_refuse_anchor_conflicts "$ug_anchor" "$anchors"
+  if [[ $fw_mode == production ]]; then ug_refuse_anchor_conflicts "$ug_prod_anchor" "$anchors"; fi
   live_rules=$(ug_pf_anchor_rules "$ug_live_anchor" 2>/dev/null) || live_rules=''
   [[ -n $live_rules ]] && ug_pf_rules_cover "$live_rules" "$ug_pf_port" && ug_refuse 77 "port $ug_pf_port is already used by the live anchor $ug_live_anchor"
   for port in $ug_live_ports; do [[ $port == "$ug_pf_port" ]] && ug_refuse 77 "port $ug_pf_port is a live port"; done
@@ -57,53 +61,14 @@ ug_plan_refusal_checks() {
     parent=${logical%/*}; [[ -n $parent ]] || parent=/; canon_code=$(ug_path "$parent"); canon_code=$(ug_canon "$canon_code") || { ug_refuse 77 "cannot resolve parent folder of $logical"; continue; }
     ug_is_root_owned_path "$canon_code" || ug_refuse 77 "parent folder $parent of $logical can be written by someone other than root"
   done
-  if ug_user_exists "$cfg_name"; then
-    uid=$(ug_user_uid "$cfg_name"); recorded=''
-    if (( ug_record_present )); then recorded=$(ug_record_value user 2>/dev/null) || recorded=''; fi
-    if (( ug_record_present )) && [[ -n $recorded && ${recorded%% *} == "$cfg_name" ]]; then
-      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
-      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
-    else
-      ug_refuse 77 "user $cfg_name already exists and the record does not name it"
-    fi
-  fi
-  if ! ug_user_exists "$cfg_name"; then
-    uid=$(ug_item_value user); uid=${uid##* }
-    if ug_uid_holder_other "$uid" "$cfg_name" >/dev/null; then
-      ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
-    fi
-  fi
+  ug_account_plan_check user
   if (( ${cfg_sync:-0} )); then
-    if ug_group_exists "$ug_stage_name"; then
-      gid=$(ug_group_primary_gid "$ug_stage_name" 2>/dev/null) || gid=''
-      if (( ug_record_present )) && [[ -n $gid ]] && ug_record_has "stagegroup $ug_stage_name $gid"; then
-        ug_stage_group_check "$gid" || ug_refuse 77 "staging group $ug_stage_name exists but is not safe"
-      else
-        ug_refuse 77 "staging group $ug_stage_name already exists and the record does not name it"
-      fi
-    else
-      gid=$(ug_item_value stagegroup); gid=${gid##* }
-      if ug_gid_holder_other "$gid" "$ug_stage_name" >/dev/null; then
-        ug_refuse 77 "identity number already used: gid $gid is held by another local group; choose another identity"
-      fi
-    fi
-    if ug_user_exists "$ug_stage_name"; then
-      uid=$(ug_user_uid "$ug_stage_name"); gid=$(ug_user_attr "$ug_stage_name" PrimaryGroupID 2>/dev/null || true)
-      if (( ug_record_present )) && [[ -n $uid && -n $gid ]] && ug_record_has "stageuser $ug_stage_name $uid $gid"; then
-        ug_stage_user_check "$uid" "$gid" || ug_refuse 77 "staging user $ug_stage_name exists but is not safe"
-      else
-        ug_refuse 77 "staging user $ug_stage_name already exists and the record does not name it"
-      fi
-    else
-      uid=$(ug_item_value stageuser); set -- $uid; uid=${2:-}
-      if [[ -n $uid ]] && ug_uid_holder_other "$uid" "$ug_stage_name" >/dev/null; then
-        ug_refuse 77 "identity number already used: uid $uid is held by another local user; choose another identity"
-      fi
-    fi
+    ug_account_plan_check stagegroup
+    ug_account_plan_check stageuser
   fi
   home=$(ug_home_path); folder=$(ug_folder_path); keys_dir=$(ug_keys_dir_path); keys_file=$(ug_keys_file_path); pfconf=$(ug_pf_conf_path); record=$(ug_record_path); sshfile=$(ug_ssh_file_path)
-  if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then [[ -d $home && ! -L $home && $(ug_mode_of "$home") == 700 ]] || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+  if [[ -e $home || -L $home ]]; then if (( ug_record_present )) && ug_record_has "home /Users/$cfg_name"; then ug_item_check home "/Users/$cfg_name" || ug_refuse 77 "home $home exists but is not a plain folder mode 700"; else ug_refuse 77 "home $home already exists and the record does not name it"; fi; fi
+  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_item_check folder "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
   for logical_fs in "$keys_dir" "$keys_file" "$pfconf" "$record"; do
     [[ -e $logical_fs || -L $logical_fs ]] || continue
     [[ $logical_fs == "$record" ]] && { (( ug_record_present )) && continue; }
@@ -111,97 +76,62 @@ ug_plan_refusal_checks() {
     elif [[ $logical_fs == "$pfconf" ]]; then (( ug_record_present )) && ug_record_has "pfconf $cfg_folder/pf.conf" && continue; fi
     ug_refuse 77 "$logical_fs already exists and the record does not name it"
   done
-  logical_fs=$(ug_fw_loader_path)
-  if [[ -e $logical_fs || -L $logical_fs ]]; then
-    if (( ug_record_present )) && ug_record_has "pfloader $(ug_fw_loader_logical)"; then
-      [[ -f $logical_fs && ! -L $logical_fs ]] || ug_refuse 77 "file $(ug_fw_loader_logical) is not a plain file"
-    else
-      ug_refuse 77 "file $(ug_fw_loader_logical) already exists and the record does not name it"
-    fi
-  fi
-  fw_conf=$(ug_fw_prod_conf_logical)
-  f=$(ug_path "$fw_conf")
-  if [[ -e $f || -L $f ]]; then
-    if (( ug_record_present )) && ug_record_has "pfconf $fw_conf"; then
-      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_conf is not a plain file"
-    else
-      ug_refuse 77 "file $fw_conf already exists and the record does not name it"
-    fi
-  fi
-  fw_loader=$(ug_fw_prod_loader_logical)
-  f=$(ug_path "$fw_loader")
-  if [[ -e $f || -L $f ]]; then
-    if (( ug_record_present )) && ug_record_has "pfloader $fw_loader"; then
-      [[ -f $f && ! -L $f ]] || ug_refuse 77 "file $fw_loader is not a plain file"
-    else
-      ug_refuse 77 "file $fw_loader already exists and the record does not name it"
-    fi
-  fi
-  if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_ssh_check || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
-  rules=$(ug_pf_anchor_rules "$ug_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_anchor" || ug_refuse 77 "anchor $ug_anchor already holds rules and the record does not name it"; }
-  rules=$(ug_pf_anchor_rules "$ug_prod_anchor" 2>/dev/null) || rules=''; [[ -n $rules ]] && { (( ug_record_present )) && ug_record_has "anchor $ug_prod_anchor" || ug_refuse 77 "anchor $ug_prod_anchor already holds rules and the record does not name it"; }
-  for f in "$(ug_path /Library/LaunchDaemons)"/underground.*.plist; do
+  for spec in "$(ug_fw_loader_logical)|pfloader" "$(ug_fw_prod_conf_logical)|pfconf" "$(ug_fw_prod_loader_logical)|pfloader"; do
+    logical=${spec%%|*}; ug_refuse_plain_file "$logical" "${spec#*|}" "file $logical"
+  done
+  if [[ -e $sshfile || -L $sshfile ]]; then if (( ug_record_present )) && ug_record_has "sshfile $ug_ssh_file_logical"; then ug_item_check sshfile "$ug_ssh_file_logical" || ug_refuse 77 "ssh file $ug_ssh_file_logical exists but does not hold what ug-setup wrote"; else ug_refuse 77 "ssh file $ug_ssh_file_logical already exists and the record does not name it"; fi; fi
+  for logical in "$ug_anchor" "$ug_prod_anchor"; do rules=$(ug_pf_anchor_rules "$logical" 2>/dev/null) || rules=''; [[ -z $rules ]] || { (( ug_record_present )) && ug_record_has "anchor $logical" || ug_refuse 77 "anchor $logical already holds rules and the record does not name it"; }; done
+  local daemons agents
+  daemons=$(ug_path /Library/LaunchDaemons)
+  agents=$(ug_path "$cfg_owner_home/Library/LaunchAgents")
+  for f in "$daemons"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
-    if [[ ${f##*/} == underground.firewall.plist ]]; then
-      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
-        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist is not a plain file"
-        continue
-      fi
-      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall.plist already exists and the record does not name it"
-      continue
-    fi
-    if [[ ${f##*/} == underground.firewall-production.plist ]]; then
-      if (( ug_record_present )) && ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
-        [[ -f $f && ! -L $f ]] || ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist is not a plain file"
-        continue
-      fi
-      ug_refuse 77 "/Library/LaunchDaemons/underground.firewall-production.plist already exists and the record does not name it"
-      continue
-    fi
-    if [[ ${f##*/} == underground.tools.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "toolsdaemon /Library/LaunchDaemons/underground.tools.plist"; then continue; fi
-    fi
-    if [[ ${f##*/} == underground.sources.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "syncagent /Library/LaunchDaemons/underground.sources.plist"; then continue; fi
-    fi
+    logical=/Library/LaunchDaemons/${f##*/}
+    case $f in
+      "$daemons"/underground.firewall.plist|"$daemons"/underground.firewall-production.plist)
+        ug_refuse_plain_file "$logical" pfdaemon "$logical"
+        continue ;;
+      "$daemons"/underground.tools.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "toolsdaemon $logical" && continue ;;
+      "$daemons"/underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+    esac
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
-  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall.plist"; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded and the record does not name it"
-    elif ! ug_firewall_loaded_check; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_loader_label is loaded but does not match the protected firewall loader and plist"
+  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
+    launchctl print "system/$label" >/dev/null 2>&1 || continue
+    logical_fs=/Library/LaunchDaemons/$label.plist
+    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon $logical_fs"; then
+      ug_refuse 77 "LaunchDaemon $label is loaded and the record does not name it"
+      continue
     fi
-  fi
-  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
-    if ! (( ug_record_present )) || ! ug_record_has "pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist"; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded and the record does not name it"
-    elif ! ug_firewall_prod_loaded_check; then
-      ug_refuse 77 "LaunchDaemon $ug_fw_prod_daemon_label is loaded but does not match the protected firewall loader and plist"
-    fi
-  fi
+    if [[ $label == "$ug_fw_prod_daemon_label" ]]; then f=ug_firewall_prod_loaded_check; else f=ug_firewall_loaded_check; fi
+    "$f" || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
+  done
   if (( ${cfg_sync:-0} == 0 )); then
     if [[ ${ug_os:-unknown} != Darwin ]]; then
       ug_refuse 77 "firewall activation is unsupported on ${ug_os:-unknown}; account setup needs macOS launchd"
     elif ! command -v launchctl >/dev/null 2>&1; then
       ug_refuse 77 "firewall activation is unsupported without launchctl"
-    elif ! ug_firewall_launch_parent_ok; then
+    elif ! ug_launchd_parent_ok; then
       ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
     fi
   fi
-  for f in "$(ug_path "$cfg_owner_home/Library/LaunchAgents")"/underground.*.plist; do
+  for f in "$agents"/underground.*.plist; do
     [[ -e $f || -L $f ]] || continue
-    case ${f##*/} in underground.svc.*.plist) continue ;; esac
-    if [[ ${f##*/} == underground.sources.plist ]]; then
-      if (( ${cfg_sync:-0} )); then continue; fi
-      if (( ug_record_present )) && ug_record_has "syncagent $cfg_owner_home/Library/LaunchAgents/underground.sources.plist"; then continue; fi
-    fi
+    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
+    case $f in
+      "$agents"/underground.svc.*.plist)
+        continue ;;
+      "$agents"/underground.sources.plist)
+        (( ${cfg_sync:-0} )) && continue
+        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+    esac
     ug_refuse 77 "service file $f exists and ug-setup does not make services"
   done
-  if ug_user_exists "$cfg_name" && ug_ssh_group_member "$cfg_name"; then (( ug_record_present )) && ug_record_has "groupmember $cfg_name" || ug_refuse 77 "user $cfg_name is in $ug_ssh_group and the record does not name it"; fi
-  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
+  ug_account_plan_check sshgroup
   ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
   for entry in "$cfg_owner_home" "/Users/$ug_live_user"; do [[ -d $(ug_path "$entry") ]] || continue; owner_mode=$(ug_mode_of "$(ug_path "$entry")" 2>/dev/null) || continue; (( (8#$owner_mode & 077) == 0 )) || ug_refuse 77 "home $entry is mode $owner_mode; walls need it mode 700"; done
   if (( ug_record_present )) && (( ${cfg_sync:-0} == 0 )) && ug_record_has_sync; then
@@ -244,14 +174,13 @@ ug_live_snapshot() {
 }
 ug_live_filter() { local guid; guid=$(awk -v n="$cfg_name" '$1=="userguid" && $2==n {print $3}' "$1"); awk -v skip="group $cfg_name" -v skipu="userguid $cfg_name " -v sku="gmember $guid" -v guid="$guid" '/^moving\t/ || /\tsecret=/ || /^keep / { next } index($0, skipu) == 1 { next } $0 == skip || ( guid != "" && $0 == sku ) { next } /^group / { g=1 } { print } END { if (!g) print "group (none)" }' "$1"; }
 ug_live_compare() {
-  local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2 seen s
+  local before=$1 after=$2 diff secret_changed=0 moving rel h1 h2
   local -a secrets=()
   moving=$(awk -F '\t' '/^moving\t/ { print $2 }' "$before" | tr '\n' ' ')
   diff=$(diff <(ug_live_filter "$before") <(ug_live_filter "$after")) || true
-  while IFS=$'\t' read -r _ rel _ _; do
-    [[ -n $rel && $rel != '(absent)' && $rel != '(empty)' ]] || continue; seen=0
-    for s in ${secrets[@]+"${secrets[@]}"}; do [[ $s == "$rel" ]] && { seen=1; break; }; done; (( seen )) || secrets+=("$rel")
-  done < <(awk -F '\t' 'index($0, "\tsecret=") { print }' "$before" "$after")
+  while IFS= read -r rel; do
+    [[ $rel == '(absent)' || $rel == '(empty)' ]] || secrets+=("$rel")
+  done < <(awk -F '\t' 'index($0, "\tsecret=") && !seen[$2]++ { print $2 }' "$before" "$after")
   for rel in ${secrets[@]+"${secrets[@]}"}; do h1=$(awk -F '\t' -v r="$rel" 'index($0, "\tsecret=") && $2 == r { print $4 }' "$before" | head -1); h2=$(awk -F '\t' -v r="$rel" 'index($0, "\tsecret=") && $2 == r { print $4 }' "$after" | head -1); if [[ $h1 == "$h2" ]]; then printf '  live secret %s: same\n' "$rel"; else printf '  live secret %s: changed\n' "$rel"; secret_changed=1; fi; done
   [[ -z $moving ]] || printf '  moving (not compared): %s\n' "${moving% }"
   if [[ -n $diff ]]; then printf '  live side changed:\n%s\n' "$diff"; return 1; fi

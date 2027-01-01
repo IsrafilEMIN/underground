@@ -1741,3 +1741,57 @@ t_47_57() {
   assert_eq "$config_before" "$(tree_digest "$C08_ROOT/config")" 'the nested store refuses before creating folders'
   [[ ! -e $C08_ROOT/config/nested ]] || fail 'the nested store refusal created a folder in the config store'
 }
+
+t_47_93() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/root
+  local out rc flag
+  mkdir -m 755 "$root" || fail 'cannot make recovery root'
+  for flag in --test-stop-at=acceptance --test-pause-at=stopped --test-pause-file=marker; do
+    rc=0
+    out=$("$UG_REPO_ROOT/core/bin/ug-recover" status --root "$root" "$flag" 2>&1) || rc=$?
+    assert_eq 64 "$rc" "inline $flag is refused ($out)"
+    assert_contains "unknown option $flag" "$out" "inline $flag is reported as unknown"
+  done
+}
+
+t_47_94() {
+  local out rc
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" --bogus --root 2>&1) || rc=$?
+  assert_eq 64 "$rc" "an earlier unknown option is reported ($out)"
+  assert_contains 'unknown option --bogus' "$out" 'the unknown option error comes before the missing root value'
+  rc=0
+  out=$("$UG_REPO_ROOT/core/bin/ug-recover" --free-bytes x --tool '' 2>&1) || rc=$?
+  assert_eq 64 "$rc" "an earlier whole number error is reported ($out)"
+  assert_contains '--free-bytes needs a whole number' "$out" \
+    'the whole number error comes before the later missing value'
+}
+
+t_47_95() {
+  c08_fixture
+  mkdir -p "$C08_ROOT/tools/demo/3.0.0" || fail 'cannot make the third tool version'
+  c08_write_tool 3.0.0
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare the held version ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect the held version ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "try the held version ($C08_OUT)"
+  c08_run revert --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "revert holds the rejected version ($C08_OUT)"
+  c08_run prepare --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare the next version ($C08_OUT)"
+  c08_run protect --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "protect the next version ($C08_OUT)"
+  c08_run try --tool demo --version 3.0.0 --json
+  assert_eq 0 "$C08_RC" "try the next version ($C08_OUT)"
+  local order_ok=0
+  /usr/bin/ruby -rjson - "$C08_ROOT/recovery.json" <<'RUBY' || order_ok=$?
+keys = JSON.parse(File.read(ARGV[0])).dig('tools', 'demo').keys
+want = %w[pending stage trial_digest held]
+got = want.map { |key| keys.index(key) }
+abort "recovery metadata key order is #{keys.inspect}" unless got.all? && got == got.sort
+RUBY
+  assert_eq 0 "$order_ok" 'recovery metadata keeps pending stage trial_digest before held'
+}

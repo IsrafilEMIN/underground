@@ -227,3 +227,38 @@ RUBY
   assert_eq "$root_before" "$(tree_digest "$base")" 'the new root tree is unchanged'
   assert_eq 'old-session' "$(<"$old_history")" 'the old session file is unchanged'
 }
+
+t_47_96() {
+  c08_fixture
+  local sessions=$C08_HOME/.local/state/ug-data/demo/sessions
+  local history=$sessions/history
+  local own other='' g before
+  own=$(id -g) || fail 'cannot read the test user primary group'
+  for g in $(id -G); do
+    if [[ $g != "$own" ]]; then
+      other=$g
+      break
+    fi
+  done
+  [[ -n $other ]] || fail 'the test user belongs to no other group'
+  chgrp "$other" "$history" || fail 'cannot give the live history another group'
+  [[ $(/usr/bin/ruby -e 'puts File.lstat(ARGV[0]).gid' "$history") == "$other" ]] ||
+    fail 'the live history did not take the other group'
+  c08_run prepare --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "prepare runs before the mixed-group snapshot ($C08_OUT)"
+  c08_run protect --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "protect runs with a data entry in the other group ($C08_OUT)"
+  c08_run try --tool demo --version 2.0.0 --json
+  assert_eq 0 "$C08_RC" "try runs before the mixed-group revert ($C08_OUT)"
+  assert_eq trial "$(c08_state '.tools.demo.pending.stage')" 'the mixed-group trial reaches the trial stage'
+  assert_eq 'demo 2.0.0' "$("$C08_ROOT/tools/demo/current/demo" --version)" 'the mixed-group trial switches to B'
+  assert_eq 'schema one' "$(<"$history")" 'the mixed-group trial leaves the live history on A'
+  before=$(tree_digest "$sessions") || fail 'cannot digest the live data before revert'
+  c08_run revert --tool demo --json
+  assert_eq 77 "$C08_RC" "a snapshot entry in another group refuses revert ($C08_OUT)"
+  assert_contains 'belongs to another user' "$C08_OUT" 'the group refusal names the other user'
+  [[ -d $sessions ]] || fail 'the refused revert removed the live data folder'
+  [[ -f $history ]] || fail 'the refused revert removed the live history'
+  assert_eq 'schema one' "$(<"$history")" 'the refused revert leaves the live history unchanged'
+  assert_eq "$before" "$(tree_digest "$sessions")" 'the refused revert leaves the live data tree unchanged'
+}

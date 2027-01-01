@@ -44,7 +44,7 @@
 #   ps_load_config PATH, ps_preflight_state, ps_make_work,
 #   ps_prepare_remote [marker], ps_prepare_alert, ps_check_host_config,
 #   ps_commit_push MESSAGE, ps_run_setup LOG [ARGS...], ps_install_runtime,
-#   ps_ssh_init, ps_ssh_close, ps_agent_ssh, ps_agent_ssh_in,
+#   ps_ssh_init, ps_ssh_close, ps_agent_ssh, ps_agent_ssh_cmd, ps_agent_ssh_in,
 #   ps_agent_capture, ps_switch_capture, ps_agent_ug_run, ps_owner_ug_run,
 #   ps_wait_status_ok SHA [timeout], ps_wait_status_message SHA ID [substr]
 #   [timeout], ps_disable_all_services, ps_cleanup_services, ps_remove_runtime,
@@ -139,6 +139,30 @@ PS_TOOL_CURRENT_KIND=''
 PS_TOOL_CURRENT_STRIP=''
 PS_TOOL_CURRENT_PROGRAM=''
 PS_TOOL_SWITCHED=0
+PS_DIAG_KIND=''
+PS_DIAG_OUT_FILE=''
+PS_DIAG_ERR_FILE=''
+PS_DIAG_LABEL=''
+PS_DIAG_RC=0
+PS_CURRENT_STEP=''
+PS_COLLECT_PROOF=''
+PS_COLLECT_STATE_FILE=''
+PS_COLLECT_FAIL_STEP=''
+PS_COLLECT_FAIL_MSG=''
+PS_COLLECT_FAIL_DIAG=''
+PS_COLLECT_FAIL_LOG=''
+PS_COLLECT_CLEANUP_STATE=''
+PS_FAIL_COUNT=0
+PS_PROOF_TOTAL=0
+PS_COLLECT_RECOVERY_FAILED=0
+PS_COLLECT_RECOVERY_PROOF=''
+PS_FAIL_SUMMARIES=()
+
+PS_PROOF_LIB=$PS_REPO/tests/proof-lib
+for lib in common ssh alert setup work snapshot result attacks; do
+  # shellcheck source=/dev/null
+  source "$PS_PROOF_LIB/$lib.bash" || { printf 'prove-services: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
 
 ps_usage() {
   cat <<'TEXT'
@@ -191,14 +215,94 @@ Exit codes: 0 passed, 1 failed, 64 usage, 77 unsafe preflight, 78 settings,
 TEXT
 }
 
+ps_diag_text() {
+  local label=$1 text=$2 total
+  [[ -n $text ]] || return 0
+  total=$(printf '%s\n' "$text" | /usr/bin/awk 'END { print NR }') || total=0
+  if [[ $total =~ ^[0-9]+$ ]] && (( total > 20 )); then
+    printf -- '--- %s: last 20 of %s lines ---\n' "$label" "$total"
+    printf '%s\n' "$text" | /usr/bin/awk -v n="$total" 'NR > n - 20'
+  else
+    printf -- '--- %s ---\n' "$label"
+    printf '%s\n' "$text"
+  fi
+  return 0
+}
+
+ps_diag_file() {
+  local label=$1 file=$2 total
+  [[ -n $file && -f $file && ! -L $file && -r $file ]] || return 0
+  total=$(/usr/bin/wc -l <"$file" 2>/dev/null | /usr/bin/tr -d '[:space:]') || total=0
+  [[ $total =~ ^[0-9]+$ ]] || total=0
+  (( total > 0 )) || return 0
+  if (( total > 20 )); then
+    printf -- '--- %s: last 20 of %s lines ---\n' "$label" "$total"
+  else
+    printf -- '--- %s ---\n' "$label"
+  fi
+  /usr/bin/tail -n 20 -- "$file" 2>/dev/null || true
+  return 0
+}
+
+ps_diag_print() {
+  case ${PS_DIAG_KIND:-} in
+    agent)
+      ps_diag_text "agent stderr (exit ${PS_AGENT_RC:-?})" "${PS_AGENT_ERR:-}"
+      ps_diag_text 'agent stdout' "${PS_AGENT_OUT:-}"
+      ;;
+    switch)
+      ps_diag_text "switch stderr (exit ${PS_SWITCH_RC:-?})" "${PS_SWITCH_ERR:-}"
+      ps_diag_text 'switch stdout' "${PS_SWITCH_OUT:-}"
+      ;;
+    owner)
+      ps_diag_text "owner stderr (exit ${PS_OWNER_RC:-?})" "${PS_OWNER_ERR:-}"
+      ps_diag_text 'owner stdout' "${PS_OWNER_OUT:-}"
+      ;;
+    files)
+      ps_diag_file "${PS_DIAG_LABEL:-command} stderr (exit ${PS_DIAG_RC:-?})" "${PS_DIAG_ERR_FILE:-}"
+      ps_diag_file "${PS_DIAG_LABEL:-command} stdout (exit ${PS_DIAG_RC:-?})" "${PS_DIAG_OUT_FILE:-}"
+      ;;
+  esac
+  return 0
+}
+
+ps_collect_record_failure() {
+  local msg=$1 code=${2:-1} step=${PS_CURRENT_STEP:-${PS_COLLECT_PROOF:-}}
+  if [[ -n ${PS_COLLECT_FAIL_STEP:-} ]]; then
+    printf '%s\n' "$step" >"$PS_COLLECT_FAIL_STEP"
+  fi
+  if [[ -n ${PS_COLLECT_FAIL_MSG:-} ]]; then
+    printf '%s\n' "$msg" >"$PS_COLLECT_FAIL_MSG"
+  fi
+  if [[ -n ${PS_COLLECT_FAIL_LOG:-} ]]; then
+    {
+      printf '=== %s: %s (exit %s) ===\n' "${PS_COLLECT_PROOF:-}" "$step" "$code"
+      printf 'message: %s\n' "$msg"
+      ps_diag_print
+      printf '\n'
+    } >>"$PS_COLLECT_FAIL_LOG" 2>/dev/null || true
+  fi
+  return 0
+}
+
 ps_die() {
   local msg=$1 code=${2:-1}
   printf 'FAIL: %s\n' "$msg" >&2
+  ps_diag_print >&2 || true
+  if [[ -n ${PS_COLLECT_PROOF:-} ]]; then
+    ps_collect_record_failure "$msg" "$code"
+  fi
   exit "$code"
 }
 
-ps_step() { printf '\n== %s ==\n' "$1"; }
-ps_ok() { printf 'ok: %s\n' "$1"; }
+ps_step() {
+  PS_CURRENT_STEP=$1
+  step "$1"
+}
+
+ps_ok() {
+  ok "$1"
+}
 
 ps_expect_eq() {
   local want=$1 got=$2 what=$3
@@ -227,44 +331,22 @@ exit(ok ? 0 : 1)
 ' "$needle" "$PS_START_UTC" || ps_die "$what: no fresh log line containing [$needle] since $PS_START_UTC" 1
 }
 
-ps_mode_of() { /usr/bin/stat -f '%Lp' "$1"; }
-ps_uid_of() { /usr/bin/stat -f '%u' "$1"; }
-ps_hash_file() { /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'; }
-ps_short() { printf '%s' "${1:0:12}"; }
+ps_mode_of() { mode_of "$1"; }
+ps_uid_of() { uid_of "$1"; }
+ps_hash_file() { file_hash "$1"; }
+ps_short() { short "$1"; }
 
 ps_shq() {
-  local s=$1
-  case $s in
-    *"'"*|*$'\n'*|*$'\r'*) ps_die "a value for ssh is not safe to quote" 77 ;;
-  esac
-  printf "'%s'" "$s"
+  shq "$1" 'a value for ssh is not safe to quote'
 }
 
 ps_git() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    "$PS_GIT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
-    -c commit.gpgsign=false -c user.name=proof -c user.email=proof@example.invalid "$@"
+  g "$@"
 }
 
 ps_json_scalar() {
   local file=$1 key=$2
-  "$PS_RUBY" -rjson -e '
-d = JSON.parse(File.read(ARGV[0]))
-v = d[ARGV[1]]
-if v.is_a?(Array)
-  puts v.map(&:to_s).join(",")
-elsif v.is_a?(Hash)
-  puts v.keys.sort.join(",")
-elsif v == true
-  puts "true"
-elsif v == false
-  puts "false"
-elsif v.nil?
-  puts ""
-else
-  puts v.to_s
-end
-' "$file" "$key" 2>/dev/null
+  json_field "$file" 'd[ARGV[0]]' "$key"
 }
 
 ps_store_marker() {
@@ -608,76 +690,29 @@ ps_make_work() {
 }
 
 ps_remove_work() {
-  local real name me p
-  local -a dirs=() files=()
+  local allowed_named
   if [[ -z ${PS_WORK:-} || -z ${PS_WORK_REAL:-} || -z ${PS_WORK_TOKEN:-} ]]; then return 0; fi
   if [[ ! -e $PS_WORK && ! -L $PS_WORK ]]; then PS_WORK=''; PS_WORK_REAL=''; return 0; fi
-  if [[ -L $PS_WORK || ! -d $PS_WORK ]]; then
-    printf 'cleanup: refusing to remove non-folder %s\n' "$PS_WORK" >&2
-    return 1
-  fi
-  case $PS_WORK in
-    /private/tmp/ug-prove-services.*) ;;
-    *) printf 'cleanup: refusing unexpected path %s\n' "$PS_WORK" >&2; return 1 ;;
-  esac
-  real=$(cd "$PS_WORK" 2>/dev/null && pwd -P) || { printf 'cleanup: cannot resolve %s\n' "$PS_WORK" >&2; return 1; }
-  [[ $real == "$PS_WORK_REAL" ]] || { printf 'cleanup: path changed %s\n' "$PS_WORK" >&2; return 1; }
-  me=$(/usr/bin/id -u)
-  [[ $(/usr/bin/stat -f '%u' "$real") == "$me" ]] || { printf 'cleanup: owner changed on %s\n' "$real" >&2; return 1; }
-  if [[ ! -f $real/.prove-services-owned || -L $real/.prove-services-owned ]] ||
-     [[ $(<"$real/.prove-services-owned") != "$PS_WORK_TOKEN" ]]; then
-    printf 'cleanup: ownership marker is missing or different in %s\n' "$real" >&2
-    return 1
-  fi
-  # Validate the full inventory before removing evidence or the ownership marker.
-  for p in "$real"/* "$real"/.[!.]* "$real"/..?*; do
-    [[ -e $p || -L $p ]] || continue
-    name=${p##*/}
-    if [[ -L $p || $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-      printf 'cleanup: unsafe entry %q; left in place\n' "$p" >&2
-      return 1
-    fi
-    case $name in
-      .prove-services-owned) continue ;;
-      remote.git|checkout|installed-guard|installed-matrix)
-        [[ -d $p ]] || { printf 'cleanup: expected a folder at %q\n' "$p" >&2; return 1; }
-        dirs+=("$p")
-        continue ;;
-      ssh.sock)
-        [[ -S $p ]] || { printf 'cleanup: expected a socket at %q\n' "$p" >&2; return 1; } ;;
-      host.yml|no-proxy.yml|alert.sh|alert-capture.jsonl|proof-marker|known_hosts|\
-      serve-baseline.json|out|err|agent.out|agent.err|owner-run.out|owner-run.err|owner-log.out|\
-      owner-log.err|switch.json|switch.err|agent-run.json|agent-state.json|\
-      status.json|plist.json|agent-plist.xml|agent-plist-after.xml|\
-      owner-print.out|retained-tool.json|live-jobs-before.txt|live-jobs-after.txt|\
-      install.log|remove-sync.log|remove-sync-refuse.log|lock.out|lock.pid|\
-      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
-        [[ -f $p ]] || { printf 'cleanup: expected a file at %q\n' "$p" >&2; return 1; } ;;
-      *)
-        printf 'cleanup: unexpected entry %q; left in place\n' "$p" >&2
-        return 1 ;;
-    esac
-    files+=("$p")
-  done
-  for p in ${dirs[@]+"${dirs[@]}"}; do /bin/rm -rf -- "$p" || return 1; done
-  for p in ${files[@]+"${files[@]}"}; do /bin/rm -f -- "$p" || return 1; done
-  /bin/rm -f -- "$real/.prove-services-owned" || return 1
-  /bin/rmdir -- "$real" || return 1
+  allowed_named='host.yml no-proxy.yml alert.sh alert-capture.jsonl proof-marker known_hosts '
+  allowed_named+='serve-baseline.json out err agent.out agent.err owner-run.out owner-run.err owner-log.out owner-log.err '
+  allowed_named+='switch.json switch.err agent-run.json agent-state.json status.json status.err '
+  allowed_named+='plist.json agent-plist.xml agent-plist-after.xml '
+  allowed_named+='owner-print.out retained-tool.json live-jobs-before.txt live-jobs-after.txt '
+  allowed_named+='install.log remove-sync.log remove-sync-refuse.log lock.out lock.pid '
+  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
+  allowed_named+=' proof-services-old.marker.rb pslowtick.err switch.json.err agent.in collect-restore.tmp collect-state'
+  allowed_named+=' collect-cleanup-state collect-cleanup.out collect-cleanup.err collect-fail.step collect-fail.msg'
+  allowed_named+=' collect-fail.diag collect-failures.log'
+  proof_remove_work "$PS_WORK" "$PS_WORK_REAL" "$PS_WORK_TOKEN" '/private/tmp/ug-prove-services.*' .prove-services-owned \
+    'remote.git checkout installed-guard installed-matrix' "$allowed_named" 'ssh.sock' || return 1
   PS_WORK=''
   PS_WORK_REAL=''
   return 0
 }
 
 ps_work_is_ours() {
-  [[ -n ${PS_WORK_REAL:-} && -n ${PS_WORK:-} && -n ${PS_WORK_TOKEN:-} ]] || return 1
-  [[ $PS_WORK == "$PS_WORK_REAL" && -d $PS_WORK_REAL && ! -L $PS_WORK_REAL ]] || return 1
-  case $PS_WORK_REAL in
-    /private/tmp/ug-prove-services.*) ;;
-    *) return 1 ;;
-  esac
-  [[ -f $PS_WORK_REAL/.prove-services-owned && ! -L $PS_WORK_REAL/.prove-services-owned ]] || return 1
-  [[ $(<"$PS_WORK_REAL/.prove-services-owned") == "$PS_WORK_TOKEN" ]] || return 1
-  return 0
+  proof_work_owned "$PS_WORK" "$PS_WORK_REAL" "$PS_WORK_TOKEN" \
+    '/private/tmp/ug-prove-services.*' .prove-services-owned
 }
 
 ps_runtime_is_ours() {
@@ -723,21 +758,7 @@ ps_prepare_alert() {
   [[ -n ${PS_WORK:-} && -n ${PS_REMOTE:-} && -n ${PS_STEP_CONFIG:-} ]] ||
     ps_die 'call ps_load_config, ps_make_work and ps_prepare_remote first' 70
   (( ${#PS_KEY_FILES[@]} > 0 )) || ps_die 'no login keys loaded' 70
-  cat >"$PS_WORK/alert.sh" <<'SH' || ps_die 'cannot write the local alert capture' 1
-#!/bin/bash
-set -u
-umask 077
-if (($# < 1)); then exit 1; fi
-capture=$1
-if [[ -z $capture ]]; then exit 1; fi
-payload=$(/bin/cat) || exit 1
-if [[ -z $payload ]]; then exit 1; fi
-printf '%s\n' "$payload" >>"$capture" || exit 1
-exit 0
-SH
-  /bin/chmod 700 "$PS_WORK/alert.sh" || ps_die 'cannot make the alert capture executable' 1
-  : >"$PS_WORK/alert-capture.jsonl" || ps_die 'cannot make the alert capture file' 1
-  /bin/chmod 600 "$PS_WORK/alert-capture.jsonl" || ps_die 'cannot protect the alert capture file' 1
+  proof_install_alert_capture "$PS_WORK"
   PS_SYNC_CONFIG="$PS_WORK/host.yml"
   keys=$(printf '%s\n' ${PS_KEY_FILES[@]+"${PS_KEY_FILES[@]}"})
   "$PS_RUBY" -ryaml -e '
@@ -795,10 +816,12 @@ ps_run_setup() {
   local log=$1 rc=0
   shift
   [[ -n ${PS_WORK:-} ]] || return 70
-  set +e
-  ( umask 022; "$PS_REPO/core/bin/ug-setup" "$@" ) 2>&1 | /usr/bin/tee "$log"
-  rc=${PIPESTATUS[0]}
-  set -e
+  proof_run_setup "$PS_REPO" "$log" "$@" || rc=$?
+  PS_DIAG_KIND=files
+  PS_DIAG_LABEL="setup log ${log##*/}"
+  PS_DIAG_OUT_FILE=$log
+  PS_DIAG_ERR_FILE=''
+  PS_DIAG_RC=$rc
   return "$rc"
 }
 
@@ -868,7 +891,7 @@ ps_ssh_preflight() {
     -o HostKeyAlgorithms=ssh-ed25519 -o CheckHostIP=no -o UpdateHostKeys=no -o ConnectTimeout=15 \
     -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o BatchMode=yes \
     -o ControlMaster=no -o ControlPath=none -o ControlPersist=no \
-    -o NumberOfPasswordPrompts=0 "$PS_ACCOUNT_NAME@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
+    -o NumberOfPasswordPrompts=0 "$PS_ACCOUNT_NAME@127.0.0.1" /usr/bin/true </dev/null >/dev/null 2>&1 || rc=$?
   (( rc == 0 )) ||
     ps_die "SSH login as $PS_ACCOUNT_NAME needs a key usable without a prompt (an unencrypted key or ssh-agent, as owner sync and switch use BatchMode without an SSH master)" 77
 }
@@ -878,33 +901,17 @@ ps_ssh_init() {
   [[ -f $PS_WORK/known_hosts && ! -L $PS_WORK/known_hosts ]] ||
     ps_build_known_hosts
   ps_ssh_preflight
-  PS_SSH_BASE=(
-    -F /dev/null
-    -i "$PS_SSH_KEY"
-    -o IdentitiesOnly=yes
-    -o PreferredAuthentications=publickey
-    -o PasswordAuthentication=no
-    -o KbdInteractiveAuthentication=no
-    -o StrictHostKeyChecking=yes
-    -o UserKnownHostsFile="$PS_WORK/known_hosts"
-    -o GlobalKnownHostsFile=/dev/null
-    -o HostKeyAlgorithms=ssh-ed25519
-    -o ConnectTimeout=15
-    -o ForwardAgent=no
-    -o ForwardX11=no
-    -o ClearAllForwardings=yes
-    -o ControlMaster=auto
-    -o ControlPath="$PS_WORK/ssh.sock"
-    -o ControlPersist=600
-  )
-  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} -o BatchMode=yes "$PS_ACCOUNT_NAME@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
+  proof_ssh_base_args "$PS_SSH_KEY" "$PS_WORK/known_hosts" "$PS_WORK/ssh.sock"
+  PS_SSH_BASE=("${PROOF_SSH_BASE[@]}")
+  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} -o BatchMode=yes \
+    "$PS_ACCOUNT_NAME@127.0.0.1" /usr/bin/true </dev/null >/dev/null 2>&1 || rc=$?
   (( rc == 0 )) || ps_die "SSH login as $PS_ACCOUNT_NAME failed in BatchMode after the preflight check" 1
   PS_SSH_OPEN=1
-  out=$(ps_agent_ssh '/usr/bin/id -un') || ps_die "cannot run a command by SSH as $PS_ACCOUNT_NAME" 1
+  out=$(ps_agent_ssh_cmd '/usr/bin/id -un') || ps_die "cannot run a command by SSH as $PS_ACCOUNT_NAME" 1
   [[ $out == "$PS_ACCOUNT_NAME" ]] || ps_die "SSH command ran as unexpected user $out" 77
-  out=$(ps_agent_ssh '/usr/bin/id -u') || ps_die "cannot read the agent uid by SSH" 1
+  out=$(ps_agent_ssh_cmd '/usr/bin/id -u') || ps_die "cannot read the agent uid by SSH" 1
   [[ $out == "$PS_ACCOUNT_UID" ]] || ps_die "SSH command ran as unexpected uid $out" 77
-  out=$(ps_agent_ssh 'printf "%s\n" "$HOME"') || ps_die "cannot read the agent home by SSH" 1
+  out=$(ps_agent_ssh_cmd 'printf "%s\n" "$HOME"') || ps_die "cannot read the agent home by SSH" 1
   [[ $out == "$PS_AGENT_HOME" ]] || ps_die "agent SSH home $out is not $PS_AGENT_HOME" 77
   ps_ok 'SSH login as the agent account works from the pinned host key with the expected uid and home'
 }
@@ -916,10 +923,18 @@ ps_ssh_close() {
   fi
 }
 
+# ps_agent_ssh keeps stdin for explicit script input (ps_proof_protection);
+# ps_agent_ssh_cmd closes it; ps_agent_ssh_in feeds a file.
 ps_agent_ssh() {
   local command=$1
   (( PS_SSH_OPEN )) || return 255
   "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command"
+}
+
+ps_agent_ssh_cmd() {
+  local command=$1
+  (( PS_SSH_OPEN )) || return 255
+  "$PS_SSH" ${PS_SSH_BASE[@]+"${PS_SSH_BASE[@]}"} "$PS_ACCOUNT_NAME@127.0.0.1" "$command" </dev/null
 }
 
 ps_agent_ssh_in() {
@@ -929,27 +944,49 @@ ps_agent_ssh_in() {
 }
 
 ps_agent_capture() {
-  local command=$1 rc=0
+  local command=$1 input=${2:-} rc=0
   (( PS_SSH_OPEN )) || ps_die 'SSH is not open' 70
-  ps_agent_ssh "$command" >"$PS_WORK/agent.out" 2>"$PS_WORK/agent.err" || rc=$?
+  if [[ -n $input ]]; then
+    ps_agent_ssh_in "$command" "$input" >"$PS_WORK/agent.out" 2>"$PS_WORK/agent.err" || rc=$?
+  else
+    ps_agent_ssh_cmd "$command" >"$PS_WORK/agent.out" 2>"$PS_WORK/agent.err" || rc=$?
+  fi
   PS_AGENT_RC=$rc
   PS_AGENT_OUT=$(<"$PS_WORK/agent.out")
   PS_AGENT_ERR=$(<"$PS_WORK/agent.err")
+  PS_DIAG_KIND=agent
+  PS_DIAG_RC=$rc
   return 0
 }
 
 ps_agent_sh() {
-  ps_agent_capture '/bin/sh -s' <<<"$1"
+  local input="$PS_WORK/agent.in"
+  printf '%s\n' "$1" >"$input" || ps_die 'cannot write the agent shell input' 1
+  ps_agent_capture '/bin/sh -s' "$input"
+  /bin/rm -f -- "$input" 2>/dev/null || true
 }
 
 ps_switch_once() {
-  local rc=0
+  local rc=0 handover=0 arg
   [[ -x $PS_FOLDER/bin/ug-switch && -f $PS_INSTALLED_HOST ]] ||
     ps_die 'installed ug-switch or host.yml is missing' 1
-  "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+  for arg in "$@"; do
+    case $arg in
+      --old|--old-plist) handover=1 ;;
+    esac
+  done
+  if (( handover )); then
+    [[ -x $PS_REPO/migrate/ug-migrate ]] || ps_die 'migrate/ug-migrate is missing' 1
+    proof_handover_command "$PS_REPO" "$PS_INSTALLED_HOST"
+    "${PROOF_HANDOVER[@]}" "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+  else
+    "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json "$@" >"$PS_WORK/switch.json" 2>"$PS_WORK/switch.err" || rc=$?
+  fi
   PS_SWITCH_RC=$rc
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")
   PS_SWITCH_ERR=$(<"$PS_WORK/switch.err")
+  PS_DIAG_KIND=switch
+  PS_DIAG_RC=$rc
   return 0
 }
 
@@ -976,7 +1013,20 @@ ps_owner_ug_run() {
   PS_OWNER_RC=$rc
   PS_OWNER_OUT=$(<"$PS_WORK/owner-run.out")
   PS_OWNER_ERR=$(<"$PS_WORK/owner-run.err")
+  PS_DIAG_KIND=owner
+  PS_DIAG_RC=$rc
   return 0
+}
+
+ps_owner_ug_log() {
+  local rc=0
+  "$PS_FOLDER/bin/ug-log" "$@" >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" || rc=$?
+  PS_DIAG_KIND=files
+  PS_DIAG_LABEL='owner ug-log'
+  PS_DIAG_OUT_FILE="$PS_WORK/owner-log.out"
+  PS_DIAG_ERR_FILE="$PS_WORK/owner-log.err"
+  PS_DIAG_RC=$rc
+  return "$rc"
 }
 
 ps_agent_ug_run() {
@@ -1188,6 +1238,20 @@ ps_wait_pid_gone() {
   return 0
 }
 
+# Stop a proof helper by pid. A collected proof runs in a subshell, so the helper may not be
+# a job of this shell: never rely on the job table, and confirm that the process is gone.
+ps_stop_helper_pid() {
+  local pid=$1
+  [[ $pid =~ ^[0-9]+$ ]] || return 0
+  ps_pid_alive "$pid" || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  ps_wait_pid_gone "$pid" 5 && return 0
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  ps_wait_pid_gone "$pid" 5
+}
+
 ps_always_diagnostics() {
   local pid=${1:-} ps_state='gone' job='not-loaded'
   if [[ $pid =~ ^[0-9]+$ ]]; then
@@ -1277,7 +1341,7 @@ ps_check_no_agent_plists_any() {
         [ ! -e "$p" ] && [ ! -L "$p" ] || exit 1
       done
     fi'
-  [[ $PS_AGENT_RC == 0 ]] || ps_die 'cannot confirm the agent LaunchAgents folder is clear of service plists' "${1:-1}"
+  [[ $PS_AGENT_RC == 0 ]] || return "${1:-1}"
 }
 
 ps_ensure_owner_state_dir() {
@@ -1298,14 +1362,16 @@ ps_ensure_owner_state_dir() {
 
 ps_stop_lock_helper() {
   if [[ -n ${PS_LOCK_PID:-} ]]; then
-    kill "$PS_LOCK_PID" 2>/dev/null || true
-    wait "$PS_LOCK_PID" 2>/dev/null || true
+    ps_stop_helper_pid "$PS_LOCK_PID" || {
+      printf 'cannot stop the services.lock helper %s\n' "$PS_LOCK_PID" >&2
+      return 1
+    }
     PS_LOCK_PID=''
   fi
 }
 
 ps_disable_all_services() {
-  local names name
+  local names name bad=0
   [[ -f $PS_INSTALLED_HOST && -x $PS_FOLDER/bin/ug-switch ]] || return 0
   names=$(ps_owner_enabled_list)
   [[ $names != '<unreadable>' ]] || return 1
@@ -1313,7 +1379,22 @@ ps_disable_all_services() {
   while IFS= read -r name; do
     [[ -n $name ]] || continue
     ps_switch_capture --wait 15 off "$name" || true
+    if (( PS_SWITCH_RC != 0 )); then
+      printf 'disabling service %s failed with exit %s\n' "$name" "$PS_SWITCH_RC" >&2
+      ps_diag_print >&2 || true
+      bad=1
+    fi
   done < <(printf '%s\n' "$names" | /usr/bin/tr ',' '\n')
+  (( bad == 0 )) || return 1
+  names=$(ps_owner_enabled_list)
+  if [[ $names == '<unreadable>' ]]; then
+    printf 'cannot read enabled services after disabling them\n' >&2
+    return 1
+  fi
+  if [[ -n $names ]]; then
+    printf 'enabled services remain after disabling: %s\n' "$names" >&2
+    return 1
+  fi
   return 0
 }
 
@@ -1363,31 +1444,72 @@ exit(d.is_a?(Hash) && Array(d["services"]).any? { |s| s.is_a?(Hash) && s["name"]
 ' "$f" "$name" >/dev/null 2>&1
 }
 
+ps_stop_fixture_markers() {
+  local bad=0 base="$PS_OWNER_HOME/.local/state/underground/services"
+  if [[ -d $base && ! -L $base ]]; then
+    if ! /bin/rm -f -- "$base"/proof-services-*.marker; then
+      printf 'cannot remove owner proof markers\n' >&2
+      bad=1
+    fi
+  fi
+  if (( PS_SSH_OPEN )); then
+    ps_agent_sh '/bin/rm -f -- "$HOME/.local/state/underground/services"/proof-services-*.marker'
+    if (( PS_AGENT_RC != 0 )); then
+      printf 'cannot remove agent proof markers\n' >&2
+      bad=1
+    fi
+  fi
+  return "$bad"
+}
+
 ps_stop_fixture_jobs() {
-  local name p pa owned
+  local keep_markers=0 name p pa pa_cmd owned bad=0 owner_ok agent_ok astate arem
   local -a names=()
+  if [[ ${1:-} == --keep-markers ]]; then
+    keep_markers=1
+  fi
   (( PS_FIXTURE_OWNED )) || return 0
   names+=("${PS_FIXTURE_NAMES[@]}")
   if ((${#PS_CLEANUP_SERVICE_NAMES[@]})); then names+=("${PS_CLEANUP_SERVICE_NAMES[@]}"); fi
   for name in ${names[@]+"${names[@]}"}; do
     [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || continue
     owned=0
+    owner_ok=1
+    agent_ok=1
     p=$(ps_owner_plist "$name")
     if ps_owner_plist_is_ours "$p" "$name"; then
-      /bin/launchctl bootout "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || true
-      ps_wait_unloaded owner "underground.svc.$name" 10 || return 1
-      /bin/launchctl disable "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || return 1
-      /bin/rm -f -- "$p" || return 1
       owned=1
+      /bin/launchctl bootout "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 || true
+      if ! ps_wait_unloaded owner "underground.svc.$name" 10; then
+        printf 'cannot confirm removal of owner job %s\n' "$name" >&2
+        bad=1
+        owner_ok=0
+      elif ! /bin/launchctl disable "user/$PS_OWNER_UID/underground.svc.$name" >/dev/null 2>&1 ||
+           ! /bin/rm -f -- "$p"; then
+        printf 'cannot remove owner service plist %s\n' "$p" >&2
+        bad=1
+        owner_ok=0
+      fi
     fi
     if (( PS_SSH_OPEN )); then
       pa=$(ps_agent_plist "$name")
       if ps_agent_plist_is_ours "$pa" "$name"; then
-        ps_agent_capture "/bin/launchctl bootout user/$PS_ACCOUNT_UID/underground.svc.$name"
-        ps_wait_unloaded agent "underground.svc.$name" 10 || return 1
-        ps_agent_capture "/bin/launchctl disable user/$PS_ACCOUNT_UID/underground.svc.$name && /bin/rm -f -- $(ps_shq "$pa")"
-        (( PS_AGENT_RC == 0 )) || return 1
         owned=1
+        ps_agent_capture "/bin/launchctl bootout user/$PS_ACCOUNT_UID/underground.svc.$name"
+        if ! ps_wait_unloaded agent "underground.svc.$name" 10; then
+          printf 'cannot confirm removal of agent job %s\n' "$name" >&2
+          bad=1
+          agent_ok=0
+        else
+          pa_cmd="/bin/launchctl disable user/$PS_ACCOUNT_UID/underground.svc.$name"
+          pa_cmd="$pa_cmd && /bin/rm -f -- $(ps_shq "$pa")"
+          ps_agent_capture "$pa_cmd"
+          if (( PS_AGENT_RC != 0 )); then
+            printf 'cannot remove agent service plist %s\n' "$pa" >&2
+            bad=1
+            agent_ok=0
+          fi
+        fi
       fi
     fi
     case " ${PS_FIXTURE_NAMES[*]} " in
@@ -1395,47 +1517,89 @@ ps_stop_fixture_jobs() {
     esac
     if (( ! owned )) && ps_manifest_has_service "$name"; then owned=1; fi
     if (( owned )); then
-      /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/$name.json" \
-        "$PS_OWNER_HOME/.local/state/underground/services/$name.log" \
-        "$PS_OWNER_HOME/.local/state/underground/services/$name.lock" || return 1
-      if (( PS_SSH_OPEN )); then
-        ps_agent_capture "/bin/rm -f -- $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.json") $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.log") $(ps_shq "$PS_AGENT_HOME/.local/state/underground/services/$name.lock")"
-        (( PS_AGENT_RC == 0 )) || return 1
+      if (( owner_ok )); then
+        if ! /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/$name.json" \
+             "$PS_OWNER_HOME/.local/state/underground/services/$name.log" \
+             "$PS_OWNER_HOME/.local/state/underground/services/$name.lock"; then
+          printf 'cannot remove owner service state for %s\n' "$name" >&2
+          bad=1
+        fi
+      fi
+      if (( PS_SSH_OPEN && agent_ok )); then
+        astate="$PS_AGENT_HOME/.local/state/underground/services/$name"
+        arem="/bin/rm -f -- $(ps_shq "$astate.json") $(ps_shq "$astate.log") $(ps_shq "$astate.lock")"
+        ps_agent_capture "$arem"
+        if (( PS_AGENT_RC != 0 )); then
+          printf 'cannot remove agent service state for %s\n' "$name" >&2
+          bad=1
+        fi
       fi
     fi
   done
-  ps_stop_old_job || return 1
-  if [[ -d $PS_OWNER_HOME/.local/state/underground/services && ! -L $PS_OWNER_HOME/.local/state/underground/services ]]; then
-    /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true
+  ps_stop_old_job || bad=1
+  if (( ! keep_markers )); then
+    ps_stop_fixture_markers || bad=1
   fi
-  if (( PS_SSH_OPEN )); then
-    ps_agent_sh '/bin/rm -f -- "$HOME/.local/state/underground/services"/proof-services-*.marker 2>/dev/null || true' || true
-  fi
-  return 0
+  return "$bad"
 }
 
 ps_cleanup_services() {
-  local bad=0
+  local bad=0 holder_bad=0 approve_err approve_rc=0 commit_ok=1
   (( PS_RUNTIME_OWNED )) || return 1
-  ps_stop_lock_helper
+  ps_stop_lock_helper || bad=1
   ps_disable_all_services || bad=1
+  ps_stop_fixture_jobs --keep-markers || bad=1
+  if declare -F pd_stop_holder >/dev/null && ! pd_stop_holder; then
+    bad=1
+    holder_bad=1
+  fi
+  if (( ! holder_bad )); then
+    ps_stop_fixture_markers || bad=1
+  else
+    printf 'proof cleanup: lock holder or resource is not clear; proof markers kept\n' >&2
+  fi
   if (( PS_RUNTIME_INSTALLED )) && ps_runtime_is_ours &&
      [[ -n ${PS_CHECKOUT:-} && -d $PS_CHECKOUT/.git && -f $PS_CHECKOUT/services.yml ]]; then
-    printf 'format: 1\nservices: []\n' >"$PS_CHECKOUT/services.yml" || bad=1
-    if (( ! bad )); then
-      if ps_git -C "$PS_CHECKOUT" add -A >/dev/null 2>&1 &&
-         { ps_git -C "$PS_CHECKOUT" diff --cached --quiet ||
-           ps_git -C "$PS_CHECKOUT" commit -q -m 'proof cleanup: remove services' >/dev/null 2>&1; } &&
-         ps_git -C "$PS_CHECKOUT" push -q origin next >/dev/null 2>&1; then
-        PS_LAST_COMMIT=$(ps_git -C "$PS_CHECKOUT" rev-parse HEAD 2>/dev/null) || PS_LAST_COMMIT=''
-        if [[ -n $PS_LAST_COMMIT ]]; then
-          ps_approve_withdrawal >/dev/null 2>&1 || true
-          ps_wait_status_ok "$PS_LAST_COMMIT" 25 >/dev/null 2>&1 || true
+    if ! printf 'format: 1\nservices: []\n' >"$PS_CHECKOUT/services.yml"; then
+      printf 'proof cleanup: cannot write the empty services.yml\n' >&2
+      bad=1
+    elif ! ps_git -C "$PS_CHECKOUT" add -A >/dev/null 2>&1; then
+      printf 'proof cleanup: cannot stage the empty services.yml\n' >&2
+      bad=1
+    else
+      if ! ps_git -C "$PS_CHECKOUT" diff --cached --quiet; then
+        if ! ps_git -C "$PS_CHECKOUT" commit -q \
+             -m 'proof cleanup: remove services' >/dev/null 2>&1; then
+          printf 'proof cleanup: cannot commit the empty services.yml\n' >&2
+          bad=1
+          commit_ok=0
+        fi
+      fi
+      if (( commit_ok )); then
+        if ! ps_git -C "$PS_CHECKOUT" push -q origin next >/dev/null 2>&1; then
+          printf 'proof cleanup: cannot push the empty services.yml\n' >&2
+          bad=1
+        else
+          PS_LAST_COMMIT=$(ps_git -C "$PS_CHECKOUT" rev-parse HEAD 2>/dev/null) || PS_LAST_COMMIT=''
+          if [[ -z $PS_LAST_COMMIT ]]; then
+            printf 'proof cleanup: cannot read the cleanup commit id\n' >&2
+            bad=1
+          else
+            approve_err=$( ( ps_approve_withdrawal ) 2>&1 >/dev/null ) || approve_rc=$?
+            if (( approve_rc != 0 )); then
+              printf 'proof cleanup: withdrawal approval failed (exit %s): %s\n' \
+                "$approve_rc" "$approve_err" >&2
+              bad=1
+            elif ! ps_wait_status_ok "$PS_LAST_COMMIT"; then
+              printf 'proof cleanup: delivery of %s was not confirmed\n' \
+                "$(ps_short "$PS_LAST_COMMIT")" >&2
+              bad=1
+            fi
+          fi
         fi
       fi
     fi
   fi
-  ps_stop_fixture_jobs || bad=1
   return "$bad"
 }
 
@@ -1474,7 +1638,10 @@ exit(bad ? 1 : 0)
     fi
   done
   if (( PS_SSH_OPEN )); then
-    ps_check_no_agent_plists_any
+    if ! ps_check_no_agent_plists_any; then
+      printf 'cannot confirm the agent LaunchAgents folder is clear of service plists\n' >&2
+      return 1
+    fi
     for name in "${PS_FIXTURE_NAMES[@]}"; do
       ps_wait_unloaded agent "underground.svc.$name" 5 ||
         { printf 'cannot confirm removal of agent job %s\n' "$name" >&2; return 1; }
@@ -1545,7 +1712,7 @@ ps_remove_runtime() {
 
 ps_teardown() {
   local bad=0
-  ps_stop_lock_helper
+  ps_stop_lock_helper || bad=1
   ps_cleanup_services || bad=1
   if (( PS_RUNTIME_INSTALLED )); then
     ps_remove_runtime || bad=1
@@ -1574,7 +1741,7 @@ wish_by_name = {}
 wish.each do |entry|
   next unless entry.is_a?(Hash) && entry["name"].is_a?(String) && entry["name"].match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
   next unless entry["version"].is_a?(String) && entry["sha256"].to_s.match?(/\A[0-9a-f]{64}\z/)
-  next unless %w[bin tar tar.gz zip].include?(entry["kind"].to_s) && [0, 1].include?(entry["strip"])
+  next unless %w[bin tar tar.gz zip bz2].include?(entry["kind"].to_s) && [0, 1].include?(entry["strip"])
   next unless entry["program"].is_a?(String) && !entry["program"].empty? && !entry["program"].start_with?("/")
   next unless entry["url"].is_a?(String) && entry["url"].start_with?("https://") && entry["url"].length <= 2000
   test = entry["test"]
@@ -1601,7 +1768,7 @@ parse_manifest = lambda do |mf|
     fields[k] = v if %w[archive kind strip program].include?(k) && v
   end
   return nil unless fields["archive"].to_s.match?(/\A[0-9a-f]{64}\z/)
-  return nil unless %w[bin tar tar.gz zip].include?(fields["kind"].to_s)
+  return nil unless %w[bin tar tar.gz zip bz2].include?(fields["kind"].to_s)
   return nil unless %w[0 1].include?(fields["strip"].to_s)
   prog = fields["program"].to_s
   return nil if prog.empty? || prog.start_with?("/") || prog.split("/", -1).any? { |p| p.empty? || p == "." || p == ".." }
@@ -2011,7 +2178,8 @@ puts "fixture services validated: #{names.length} services"
 
 ps_agent_leftover_check() {
   local name p cmd
-  ps_check_no_agent_plists_any 77
+  ps_check_no_agent_plists_any 77 ||
+    ps_die 'cannot confirm the agent LaunchAgents folder is clear of service plists' 77
   for name in "${PS_FIXTURE_NAMES[@]}"; do
     p=$(ps_agent_plist "$name")
     ps_agent_capture "/bin/test ! -e $(ps_shq "$p") && /bin/test ! -L $(ps_shq "$p")"
@@ -2041,6 +2209,11 @@ ps_guard_run() {
   local out="$PS_WORK/installed-guard/guard.json" err="$PS_WORK/installed-guard/guard.err" rc=0
   if [[ -e $marker || -L $marker ]]; then /bin/rm -f -- "$marker" || ps_die "cannot clear $label marker" 1; fi
   "$PS_FOLDER/bin/ug-run" --json --root "$root" ptick >"$out" 2>"$err" || rc=$?
+  PS_DIAG_KIND=files
+  PS_DIAG_LABEL="guard $label"
+  PS_DIAG_OUT_FILE=$out
+  PS_DIAG_ERR_FILE=$err
+  PS_DIAG_RC=$rc
   ps_expect_eq "$want" "$rc" "$label exit code"
   "$PS_RUBY" -rjson -e '
 d = JSON.parse(File.read(ARGV[0]))
@@ -2055,12 +2228,20 @@ exit(d["runner_exit"] == ARGV[1].to_i ? 0 : 1)
 }
 
 ps_matrix_restore_and_resume() {
-  local last_run log=/dev/null
+  local last_run log=/dev/null rc=0
   [[ -n ${PS_FOLDER:-} && -x $PS_FOLDER/bin/ug-sync && -f $PS_INSTALLED_HOST ]] || return 1
   if [[ -n ${PS_WORK:-} && -d $PS_WORK/installed-matrix ]]; then
     log="$PS_WORK/installed-matrix/matrix-restore.log"
   fi
-  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"$log" 2>&1 || return 1
+  if [[ $log != /dev/null ]]; then
+    PS_DIAG_KIND=files
+    PS_DIAG_LABEL='matrix restore log'
+    PS_DIAG_OUT_FILE=$log
+    PS_DIAG_ERR_FILE=''
+  fi
+  "$PS_FOLDER/bin/ug-sync" --json --config "$PS_INSTALLED_HOST" >"$log" 2>&1 || rc=$?
+  PS_DIAG_RC=$rc
+  (( rc == 0 )) || return 1
   [[ -n ${PS_INITIAL_COMMIT:-} ]] || return 1
   [[ $(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null || true) == "$PS_INITIAL_COMMIT" ]] || return 1
   last_run=$(ps_status_last_run 2>/dev/null || true)
@@ -2077,12 +2258,13 @@ ps_matrix_restore_and_resume() {
 
 ps_proof_installed_matrix() {
   local f base root marker prog manifest tool out err rc=0 target token expected
-  local name branch remote work cfg cur_before marker_before spec i=0
+  local name branch remote work cfg cur_before marker_before spec i=0 rel mode
   ps_step 'Proof: installed sync explicit branches and installed tool-current guard'
-  for f in sync.rb source.rb places.rb links.rb services.rb guard.rb; do
-    [[ $(ps_hash_file "$PS_FOLDER/lib/$f") == $(ps_hash_file "$PS_REPO/core/lib/$f") ]] ||
-      ps_die "installed $f differs from this checkout" 1
-  done
+  while read -r rel mode; do
+    [[ $rel == lib/known_hosts ]] && continue
+    [[ $(ps_hash_file "$PS_FOLDER/$rel") == $(ps_hash_file "$PS_REPO/core/$rel") ]] ||
+      ps_die "installed $rel differs from this checkout" 1
+  done < <(proof_manifest_rows "$PS_REPO")
 
   base="$PS_WORK/installed-guard"
   /bin/mkdir -p "$base" || ps_die 'cannot make the installed guard fixture' 1
@@ -2127,12 +2309,15 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o444) { |f| f.write(JSO
   /bin/chmod 755 "$prog" || ps_die 'cannot make the guard fixture program writable' 1
   ps_guard_run "$root" "$marker" 77 'is writable' 'writable tool program'
   /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/ptick.json" \
-    "$PS_OWNER_HOME/.local/state/underground/services/ptick.log" ||
+    "$PS_OWNER_HOME/.local/state/underground/services/ptick.log" \
+    "$PS_OWNER_HOME/.local/state/underground/services/ptick.lock" ||
     ps_die 'cannot remove the installed guard owner state' 1
   if [[ -e $PS_OWNER_HOME/.local/state/underground/services/ptick.json ||
         -L $PS_OWNER_HOME/.local/state/underground/services/ptick.json ||
         -e $PS_OWNER_HOME/.local/state/underground/services/ptick.log ||
-        -L $PS_OWNER_HOME/.local/state/underground/services/ptick.log ]]; then
+        -L $PS_OWNER_HOME/.local/state/underground/services/ptick.log ||
+        -e $PS_OWNER_HOME/.local/state/underground/services/ptick.lock ||
+        -L $PS_OWNER_HOME/.local/state/underground/services/ptick.lock ]]; then
     ps_die 'installed guard owner state remains after the guard check' 1
   fi
   ps_ok 'installed guard accepted a valid tool-current path and refused four tampered tool paths'
@@ -2183,6 +2368,11 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAM
 ' "$PS_SYNC_CONFIG" "$cfg" "file://$remote" "$branch" || ps_die "cannot write the $branch test config" 1
     rc=0
     "$PS_FOLDER/bin/ug-sync" --json --config "$cfg" >"$out" 2>"$err" || rc=$?
+    PS_DIAG_KIND=files
+    PS_DIAG_LABEL="sync branch $branch"
+    PS_DIAG_OUT_FILE=$out
+    PS_DIAG_ERR_FILE=$err
+    PS_DIAG_RC=$rc
     (( rc == 0 )) || ps_die "installed sync failed for branch $branch (exit $rc): $(<"$err") $(<"$out")" "$rc"
     target=$(/usr/bin/readlink "$PS_FOLDER/config/current" 2>/dev/null) || target=''
     ps_expect_eq "$expected" "$target" "installed sync current commit for $branch"
@@ -2207,6 +2397,11 @@ File.open(out, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(YAM
 ' "$PS_SYNC_CONFIG" "$cfg" "file://$remote" "$branch" || ps_die 'cannot write the missing-branch test config' 1
   rc=0
   "$PS_FOLDER/bin/ug-sync" --json --config "$cfg" >"$out" 2>"$err" || rc=$?
+  PS_DIAG_KIND=files
+  PS_DIAG_LABEL='sync missing branch'
+  PS_DIAG_OUT_FILE=$out
+  PS_DIAG_ERR_FILE=$err
+  PS_DIAG_RC=$rc
   ps_expect_eq 78 "$rc" 'installed sync refused a missing configured branch'
   ps_expect_contains 'configured branch' \
     "$("$PS_RUBY" -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print [d["text"], d["message"], d["do"]].compact.join(" ")' "$out")" \
@@ -2248,7 +2443,6 @@ ps_init() {
   ps_install_runtime
   ps_wait_status_ok "$PS_INITIAL_COMMIT"
   PS_FIXTURE_OWNED=1
-  ps_proof_installed_matrix
 }
 
 ps_parse_args() {
@@ -2279,7 +2473,8 @@ ps_proof_disabled_default() {
   local enabled
   ps_step 'Proof: declared services are off by default'
   ps_check_no_fixture_plists
-  ps_check_no_agent_plists_any
+  ps_check_no_agent_plists_any ||
+    ps_die 'cannot confirm the agent LaunchAgents folder is clear of service plists' 1
   ps_check_applied_empty
   enabled=$(ps_owner_enabled_list)
   [[ -z $enabled ]] || ps_die "services.state.json enables services before any switch: $enabled" 1
@@ -2309,20 +2504,22 @@ exit(bad.empty? ? 0 : 1)
 }
 
 ps_proof_boundaries_base() {
-  local f p owner_manifest agent_manifest owner_names agent_names path
+  local f p owner_manifest agent_manifest owner_names agent_names path rel mode
   ps_step 'Proof: owner/agent access boundaries'
-  for f in ug-run ug-switch ug-service; do
-    p="$PS_FOLDER/bin/$f"
+  while read -r rel mode; do
+    case $rel in bin/*) ;; *) continue ;; esac
+    p="$PS_FOLDER/$rel"
     [[ -f $p && ! -L $p ]] || ps_die "installed $p is missing" 1
-    ps_expect_eq 0 "$(ps_uid_of "$p")" "installed $f owner"
-    ps_expect_eq 555 "$(ps_mode_of "$p")" "installed $f mode"
-  done
-  for f in services.rb switch.rb guard.rb; do
-    p="$PS_FOLDER/lib/$f"
+    ps_expect_eq 0 "$(ps_uid_of "$p")" "installed ${rel#bin/} owner"
+    ps_expect_eq "$mode" "$(ps_mode_of "$p")" "installed ${rel#bin/} mode"
+  done < <(proof_manifest_rows "$PS_REPO")
+  while read -r rel mode; do
+    case $rel in lib/*) ;; *) continue ;; esac
+    p="$PS_FOLDER/$rel"
     [[ -f $p && ! -L $p ]] || ps_die "installed $p is missing" 1
-    ps_expect_eq 0 "$(ps_uid_of "$p")" "installed $f owner"
-    ps_expect_eq 444 "$(ps_mode_of "$p")" "installed $f mode"
-  done
+    ps_expect_eq 0 "$(ps_uid_of "$p")" "installed ${rel#lib/} owner"
+    ps_expect_eq "$mode" "$(ps_mode_of "$p")" "installed ${rel#lib/} mode"
+  done < <(proof_manifest_rows "$PS_REPO")
   ps_expect_eq 0 "$(ps_uid_of "$PS_FOLDER")" 'protected folder owner'
   ps_expect_eq 755 "$(ps_mode_of "$PS_FOLDER")" 'protected folder mode'
   ps_expect_eq "$PS_OWNER_UID" "$(ps_uid_of "$PS_FOLDER/owner")" 'owner data folder owner'
@@ -2366,6 +2563,10 @@ ps_proof_boundaries_base() {
   ps_agent_capture "$(ps_shq "$PS_FOLDER/bin/ug-status") --json"
   ps_expect_eq 0 "$PS_AGENT_RC" 'agent can read published status with ug-status'
   ps_ok 'owner-only files/state/manifests are refused to the agent; roles and switches are refused'
+}
+
+ps_proof_move_id() {
+  printf '%s-%s\n' "$1" "$PS_PROOF_TOKEN"
 }
 
 ps_prepare_handover_proof() {
@@ -2451,7 +2652,7 @@ ps_old_disabled_line() {
 }
 
 ps_proof_agent_timed() {
-  local agent_plist before_hash before_runs after_runs last_run n
+  local agent_plist before_hash before_runs after_runs last_run n deadline last_exit timeout
   ps_step 'Proof: agent timed every job (launchd, receiver and log)'
   ps_switch_capture --wait 20 on atick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching on agent timed service atick failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
@@ -2477,15 +2678,23 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
     ps_die 'agent atick plist ProgramArguments are not ug-run --job atick' 1
   if ps_agent_loaded atick; then :; else ps_die 'agent atick job is not loaded in user domain' 1; fi
   ps_wait_agent_marker atick 2 40
-  sleep 1
-  ps_agent_state_file atick || ps_die 'cannot read agent atick state' 1
   ps_agent_capture "/bin/launchctl print user/\$(/usr/bin/id -u)/underground.svc.atick"
   before_runs=$(printf '%s\n' "$PS_AGENT_OUT" | /usr/bin/sed -nE 's/^[[:space:]]*runs = ([0-9]+).*/\1/p' | /usr/bin/head -1)
   [[ $before_runs =~ ^[0-9]+$ ]] || ps_die 'could not read the agent atick launchd run counter before sync reconcile' 1
-  n=$(ps_json_scalar "$PS_WORK/agent-state.json" runs)
-  [[ $n =~ ^[0-9]+$ && $n -ge 2 ]] || ps_die "agent atick state runs is not >=2 (got $n)" 1
-  ps_expect_eq 0 "$(ps_json_scalar "$PS_WORK/agent-state.json" last_exit)" 'agent atick last_exit'
-  ps_expect_eq false "$(ps_json_scalar "$PS_WORK/agent-state.json" timeout)" 'agent atick timeout'
+  deadline=$((SECONDS + 30))
+  while :; do
+    ps_agent_state_file atick || ps_die 'cannot read agent atick state' 1
+    n=$(ps_json_scalar "$PS_WORK/agent-state.json" runs)
+    last_exit=$(ps_json_scalar "$PS_WORK/agent-state.json" last_exit)
+    timeout=$(ps_json_scalar "$PS_WORK/agent-state.json" timeout)
+    if [[ $n =~ ^[0-9]+$ && $n -ge 2 ]]; then break; fi
+    if (( SECONDS >= deadline )); then
+      ps_die "agent atick state runs is not >=2 (got $n)" 1
+    fi
+    sleep 0.5
+  done
+  ps_expect_eq 0 "$last_exit" 'agent atick last_exit'
+  ps_expect_eq false "$timeout" 'agent atick timeout'
   ps_agent_capture "/usr/bin/stat -f '%Lp %u' $(ps_shq "$PS_AGENT_HOME/.local/state/underground/log.jsonl")"
   ps_expect_eq "600 $PS_ACCOUNT_UID" "$PS_AGENT_OUT" 'agent log file owner and mode'
   ps_agent_capture "$(ps_shq "$PS_FOLDER/bin/ug-log") --config $(ps_shq "$PS_FOLDER/config/services-agent.json") atick --last 20 --json"
@@ -2526,12 +2735,16 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
 
 ps_proof_owner_timed_switch() {
   local ptick_plist before_count after_count before_hash after_hash before_runs after_runs last_run lock_pid i rc=0 disabled_before
+  local move
   ps_step 'Proof: owner timed job, exclusive switch and duplicate-start guards'
   ps_prepare_old_job
   before_count=$(ps_owner_marker_count old)
   disabled_before=$(ps_old_disabled_line)
-  ps_prepare_handover_proof pslow proof-oncall
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-oncall --wait 6 on pslow
+  move=$(ps_proof_move_id proof-oncall)
+  ps_prepare_handover_proof pslow "$move"
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" \
+    --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
+    --receipt "$PS_PROOF_REC" --move-id "$move" --wait 6 on pslow
   ps_expect_eq 2 "$PS_SWITCH_RC" '--old with an on-call service is refused before any change'
   ps_expect_eq switch-unsupported "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'on-call migration refusal id'
   ps_expect_contains 'not a launchd job' "$PS_SWITCH_OUT" 'on-call migration refusal text'
@@ -2543,8 +2756,11 @@ ps_proof_owner_timed_switch() {
   [[ ! -e $(ps_owner_plist pslow) && ! -L $(ps_owner_plist pslow) ]] || ps_die 'refused on-call migration wrote a plist' 1
   if ps_owner_loaded pslow; then ps_die 'refused on-call migration loaded a job' 1; fi
   before_count=$(ps_owner_marker_count old)
-  ps_prepare_handover_proof ptick proof-on
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-on --wait 20 on ptick
+  move=$(ps_proof_move_id proof-on)
+  ps_prepare_handover_proof ptick "$move"
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" \
+    --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
+    --receipt "$PS_PROOF_REC" --move-id "$move" --wait 20 on ptick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching ptick on with the old test job failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
   ps_expect_eq on "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'ptick switch state'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list after ptick on'
@@ -2570,7 +2786,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq 600 "$(ps_mode_of "$PS_FOLDER/owner/services.state.json")" 'enabled state mode'
   if ps_agent_can_read "$PS_FOLDER/owner/services.state.json"; then ps_die 'agent can read owner services.state.json' 1; fi
   if ps_agent_can_write "$PS_FOLDER/owner/services.state.json"; then ps_die 'agent can write owner services.state.json' 1; fi
-  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" ptick --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
+  ps_owner_ug_log --config "$PS_INSTALLED_HOST" ptick --last 20 --json ||
     ps_die "owner ug-log failed: $(<"$PS_WORK/owner-log.err")" 1
   ps_expect_log_since 'service ptick exited 0' "$(<"$PS_WORK/owner-log.out")" 'owner service log line'
   if ps_agent_can_read "$PS_FOLDER/owner/log.jsonl"; then ps_die 'agent can read the owner service log' 1; fi
@@ -2580,8 +2796,13 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq switch-refused "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'duplicate ptick switch id'
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list stays single'
   # concurrent services.lock refuses without starting anything
-  "$PS_RUBY" -e 'f=File.open(ARGV[0], File::RDWR|File::CREAT, 0o600); f.flock(File::LOCK_EX); STDOUT.write("locked\n"); STDOUT.flush; sleep 60' \
-    "$PS_FOLDER/owner/services.lock" >"$PS_WORK/lock.out" 2>/dev/null &
+  "$PS_RUBY" -e '
+    f = File.open(ARGV[0], File::RDWR | File::CREAT, 0o600)
+    f.flock(File::LOCK_EX)
+    STDOUT.write("locked\n")
+    STDOUT.flush
+    sleep
+  ' "$PS_FOLDER/owner/services.lock" >"$PS_WORK/lock.out" 2>/dev/null &
   PS_LOCK_PID=$!
   i=0
   while [[ ! -s $PS_WORK/lock.out ]]; do
@@ -2622,8 +2843,11 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
   ps_expect_eq ptick "$(ps_owner_enabled_list)" 'enabled list after owner reconcile'
   # off restores the old test job
   before_count=$(ps_owner_marker_count old)
-  ps_prepare_handover_proof ptick proof-off
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-off --wait 20 off ptick
+  move=$(ps_proof_move_id proof-off)
+  ps_prepare_handover_proof ptick "$move"
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" \
+    --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
+    --receipt "$PS_PROOF_REC" --move-id "$move" --wait 20 off ptick
   [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching ptick off with the old test job failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
   ps_expect_eq off "$(ps_json_scalar "$PS_WORK/switch.json" state)" 'ptick switch off state'
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after ptick off'
@@ -2638,7 +2862,7 @@ exit(d["ProgramArguments"] == want ? 0 : 1)
 }
 
 ps_proof_service_error_status() {
-  local file failures deadline rc=0
+  local file failures runs missed_total detail deadline rc=0
   ps_step 'Proof: failing service publishes service:pfail during sync and recovers'
   /bin/rm -f -- "$(ps_owner_marker_path pfail)" || true
   ps_switch_capture --wait 20 on pfail
@@ -2647,16 +2871,31 @@ ps_proof_service_error_status() {
   file="$PS_OWNER_HOME/.local/state/underground/services/pfail.json"
   deadline=$((SECONDS + 45))
   while :; do
-    failures=$(ps_owner_state_field "$file" failures 2>/dev/null || printf '')
+    detail=$("$PS_RUBY" -rjson -e '
+      doc = begin
+        JSON.parse(File.read(ARGV[0]))
+      rescue StandardError
+        nil
+      end
+      values = doc.is_a?(Hash) ? doc.values_at("failures", "runs", "missed_total") : []
+      puts values.map { |v| v.is_a?(Integer) ? v.to_s : "unknown" }.join(" ")
+    ' "$file" 2>/dev/null || printf 'unknown unknown unknown')
+    read -r failures runs missed_total <<<"$detail"
     if [[ $failures =~ ^[0-9]+$ ]] && (( failures >= 3 )); then break; fi
     if (( SECONDS >= deadline )); then
-      ps_die "pfail did not record three failed runs in 45s: failures=${failures:-unknown}, runs=$(ps_owner_state_field "$file" runs || printf unknown), missed_total=$(ps_owner_state_field "$file" missed_total || printf unknown)" 124
+      detail="failures=${failures:-unknown}, runs=${runs:-unknown}, missed_total=${missed_total:-unknown}"
+      ps_die "pfail did not record three failed runs in 45s: $detail" 124
     fi
     sleep 1
   done
   ps_wait_status_message "$PS_INITIAL_COMMIT" 'service:pfail' 'keeps crashing' 45 ||
     ps_die 'published status did not carry service:pfail while pfail kept failing' 1
-  "$PS_FOLDER/bin/ug-status" --json >"$PS_WORK/status.json" 2>/dev/null || rc=$?
+  PS_DIAG_KIND=files
+  PS_DIAG_LABEL=ug-status
+  PS_DIAG_OUT_FILE="$PS_WORK/status.json"
+  PS_DIAG_ERR_FILE="$PS_WORK/status.err"
+  "$PS_FOLDER/bin/ug-status" --json >"$PS_WORK/status.json" 2>"$PS_WORK/status.err" || rc=$?
+  PS_DIAG_RC=$rc
   ps_expect_eq 1 "$rc" 'ug-status exits 1 while service:pfail is active'
   ps_expect_eq attention "$(ps_json_scalar "$PS_WORK/status.json" state)" 'published status state while failing'
   /usr/bin/grep -Fq 'service:pfail' "$PS_WORK/alert-capture.jsonl" ||
@@ -2923,15 +3162,19 @@ exit(s.is_a?(Hash) && s["enabled"]==false && s["held"]==true && s["requires"].is
 
 ps_proof_calendar_and_oncall() {
   local pat_plist ok aone_base now target hm hour minute wait_limit before fired
+  local target_iso next_run matched state_file deadline last_exit
   ps_step 'Proof: at schedule fires in the next minute, and on-call jobs'
-  now=$(/bin/date +%s)
-  target=$(( (now / 60 + 1) * 60 ))
-  if (( target - now < 90 )); then target=$(( target + 60 )); fi
-  hm=$(/bin/date -r "$target" '+%H:%M') || ps_die 'cannot format the at target time' 1
-  hour=$((10#${hm%%:*}))
-  minute=$((10#${hm##*:}))
-  wait_limit=$(( target - now + 45 ))
-  "$PS_RUBY" -e '
+  state_file="$PS_OWNER_HOME/.local/state/underground/services/pat.json"
+  while :; do
+    now=$(/bin/date +%s)
+    target=$(( (now + 149) / 60 * 60 ))
+    hm=$(/bin/date -r "$target" '+%H:%M') || ps_die 'cannot format the at target time' 1
+    target_iso=$(/bin/date -u -r "$target" '+%Y-%m-%dT%H:%M:%SZ') ||
+      ps_die 'cannot format the at target timestamp' 1
+    hour=$((10#${hm%%:*}))
+    minute=$((10#${hm##*:}))
+    wait_limit=$(( target - now + 45 ))
+    "$PS_RUBY" -e '
 path, hm = ARGV[0], ARGV[1]
 lines = File.read(path).lines
 idx = lines.index { |l| l == "  - name: pat\n" }
@@ -2948,29 +3191,74 @@ end
 abort "pat when line missing" unless found
 File.write(path, lines.join)
 ' "$PS_CHECKOUT/services.yml" "$hm" || ps_die 'cannot set the pat schedule' 1
-  ps_commit_push "proof at schedule $hm"
-  ps_wait_status_ok "$PS_LAST_COMMIT" 30
-  if (( $(/bin/date +%s) >= target )); then ps_die "missed the at target $hm before enabling pat" 1; fi
-  before=$(ps_owner_marker_count pat)
-  ps_switch_capture --wait 20 on pat
-  [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching pat on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
-  ps_expect_eq pat "$(ps_owner_enabled_list)" 'enabled list after pat on'
-  pat_plist=$(ps_owner_plist pat)
-  [[ -f $pat_plist && ! -L $pat_plist ]] || ps_die 'owner pat plist is missing' 1
-  ps_owner_loaded pat || ps_die 'owner pat job is not loaded' 1
-  ps_plist_to_json "$pat_plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner pat plist' 1
-  ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at job checks for missed work when loaded'
-  "$PS_RUBY" -rjson -e '
+    ps_commit_push "proof at schedule $hm"
+    ps_wait_status_ok "$PS_LAST_COMMIT" 30
+    if (( $(/bin/date +%s) >= target )); then
+      ps_die "missed the at target $hm before enabling pat" 1
+    fi
+    before=$(ps_owner_marker_count pat)
+    ps_switch_capture --wait 20 on pat
+    [[ $PS_SWITCH_RC == 0 ]] || ps_die "switching pat on failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+    ps_expect_eq pat "$(ps_owner_enabled_list)" 'enabled list after pat on'
+    pat_plist=$(ps_owner_plist pat)
+    [[ -f $pat_plist && ! -L $pat_plist ]] || ps_die 'owner pat plist is missing' 1
+    ps_owner_loaded pat || ps_die 'owner pat job is not loaded' 1
+    ps_plist_to_json "$pat_plist" "$PS_WORK/plist.json" || ps_die 'cannot parse the owner pat plist' 1
+    ps_expect_eq true "$(ps_json_scalar "$PS_WORK/plist.json" RunAtLoad)" 'at job checks for missed work when loaded'
+    "$PS_RUBY" -rjson -e '
 d=JSON.parse(File.read(ARGV[0])); c=d["StartCalendarInterval"]
 exit(c.is_a?(Hash) && c["Hour"] == ARGV[1].to_i && c["Minute"] == ARGV[2].to_i && d["StartInterval"].nil? ? 0 : 1)
 ' "$PS_WORK/plist.json" "$hour" "$minute" || ps_die "at plist calendar is not $hm without StartInterval" 1
+    matched=0
+    while (( $(/bin/date +%s) < target )); do
+      next_run=$(ps_owner_state_field "$state_file" next_run 2>/dev/null || printf '')
+      if [[ $next_run == "$target_iso" ]]; then
+        matched=1
+        break
+      fi
+      if (( $(ps_owner_marker_count pat) > before )); then
+        ps_die "pat marker appeared before the target time $hm" 1
+      fi
+      sleep 0.2
+    done
+    if (( matched )); then break; fi
+    ps_switch_capture --wait 20 off pat
+    [[ $PS_SWITCH_RC == 0 ]] ||
+      ps_die "switching unscheduled pat off failed (exit $PS_SWITCH_RC): $PS_SWITCH_OUT $PS_SWITCH_ERR" 1
+    ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after unscheduled pat off'
+    [[ ! -e $pat_plist && ! -L $pat_plist ]] || ps_die 'unscheduled pat plist remains after off' 1
+    if ps_owner_loaded pat; then ps_die 'unscheduled pat job remains loaded after off' 1; fi
+    /bin/rm -f -- "$state_file"
+  done
   ps_wait_owner_marker pat $((before + 1)) "$wait_limit" ||
     ps_die "the at job pat did not fire at $hm within ${wait_limit}s" 124
   fired=$(/bin/date +%s)
   (( fired >= target )) || ps_die "pat marker appeared before the target time $hm" 1
-  sleep 1
-  ps_expect_eq 0 "$(ps_owner_state_field "$PS_OWNER_HOME/.local/state/underground/services/pat.json" last_exit)" 'pat fired run last_exit'
-  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pat --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
+  deadline=$((SECONDS + 15))
+  while :; do
+    last_exit=$(ps_owner_state_field "$state_file" last_exit 2>/dev/null || printf '')
+    ps_owner_ug_log --config "$PS_INSTALLED_HOST" pat --last 20 --json || true
+    if [[ $last_exit == 0 ]] &&
+       "$PS_RUBY" -rjson -e '
+needle, since = ARGV
+ok = STDIN.each_line.any? do |line|
+  d = begin
+    JSON.parse(line)
+  rescue StandardError
+    nil
+  end
+  d.is_a?(Hash) && d["time"].is_a?(String) && d["text"].is_a?(String) &&
+    d["time"] >= since && d["text"].include?(needle)
+end
+exit(ok ? 0 : 1)
+' 'service pat exited 0' "$target_iso" <"$PS_WORK/owner-log.out" 2>/dev/null; then
+      break
+    fi
+    (( SECONDS < deadline )) || break
+    sleep 0.2
+  done
+  ps_expect_eq 0 "$last_exit" 'pat fired run last_exit'
+  ps_owner_ug_log --config "$PS_INSTALLED_HOST" pat --last 20 --json ||
     ps_die 'owner ug-log pat failed' 1
   ps_expect_log_since 'service pat exited 0' "$(<"$PS_WORK/owner-log.out")" 'pat fired log line'
   ps_switch_capture --wait 20 off pat
@@ -3060,7 +3348,7 @@ ps_proof_oncall_timeout_and_route() {
   ps_expect_eq 76 "$PS_OWNER_RC" 'an unresolved timeout blocks a repeated on-call action'
   ps_expect_contains 'effect uncertain' "$PS_OWNER_OUT" 'a blocked retry names the uncertain effect'
   ps_expect_pending_timeout pslow
-  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslow --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
+  ps_owner_ug_log --config "$PS_INSTALLED_HOST" pslow --last 20 --json ||
     ps_die 'owner ug-log pslow failed' 1
   ps_expect_log_since 'service pslow timed out' "$(<"$PS_WORK/owner-log.out")" 'timeout log line'
   ps_switch_capture --wait 20 off pslow
@@ -3082,13 +3370,131 @@ ps_proof_oncall_timeout_and_route() {
 }
 
 ps_proof_timed_timeout_rollback() {
-  local old_before old_after
+  local old_before old_after state_file move
   ps_step 'Proof: user-triggered exclusive switch rollback with old test job'
+  state_file="$PS_OWNER_HOME/.local/state/underground/services/pslowtick.json"
+  /bin/rm -f -- "$state_file"
+  "$PS_RUBY" -rjson -rtimeout -e '
+    root, config, state, out = ARGV
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    # The switch itself may wait up to 60 s for services.lock; allow that plus the 1 s limit and margin.
+    deadline = clock.call + 90
+    err = "#{out}.err"
+    detail = lambda do
+      text = []
+      text << "switch stderr: #{File.read(err).lines.last(20).join.strip}" if File.file?(err)
+      text << "switch stdout: #{File.read(out).lines.last(20).join.strip}" if File.file?(out)
+      text << "state: #{File.file?(state) ? File.read(state).strip[0, 2000] : "absent"}"
+      log = File.join(File.dirname(File.dirname(state)), "log.jsonl")
+      if File.file?(log)
+        lines = File.read(log).lines.grep(/pslowtick/).last(10)
+        text << "log: #{lines.join.strip}"
+      end
+      label = "user/#{Process.uid}/underground.svc.pslowtick"
+      job = IO.popen(["/bin/launchctl", "print", label], err: [:child, :out], &:read).to_s
+      keep = job.lines.grep(/^\t(state|runs|last exit code|pid|run interval) = /)
+      text << "launchd #{label}: #{keep.empty? ? job.lines.first(3).join.strip : keep.join.strip}"
+      text.join("\n")
+    end
+    busy = lambda do |status|
+      status.exitstatus == 75 && JSON.parse(File.read(out)).fetch("id", nil) == "switch-busy"
+    rescue StandardError
+      false
+    end
+    children = lambda do |parent|
+      rows = IO.popen(["/bin/ps", "-axo", "pid=,ppid=,etime=,command="], &:read).to_s.lines
+      tree = [parent.to_s]
+      rows.each do |row|
+        cols = row.split(" ", 4)
+        tree << cols[0] if tree.include?(cols[1])
+      end
+      rows.select { |row| tree.drop(1).include?(row.split(" ", 2)[0]) }.map { |row| row.strip[0, 300] }
+    end
+    loop do
+      spawned_at = clock.call
+      pid = Process.spawn(
+        "#{root}/bin/ug-switch", "--config", config, "--json", "--wait", "60", "on", "pslowtick",
+        out: out, err: err
+      )
+      found = false
+      status = nil
+      loop do
+        begin
+          doc = JSON.parse(File.read(state))
+          found = doc.is_a?(Hash) && doc["timeout"] == true && doc["pending"].is_a?(Hash)
+        rescue StandardError
+          found = false
+        end
+        break if found
+        exited = Process.waitpid2(pid, Process::WNOHANG)
+        if exited
+          status = exited[1]
+          break
+        end
+        if clock.call >= deadline
+          Process.kill("TERM", pid) rescue nil
+          Process.wait2(pid) rescue nil
+          abort "pslowtick did not record its timeout in 90 s\n#{detail.call}"
+        end
+        sleep 0.1
+      end
+      unless found
+        abort "pslowtick timeout switch failed\n#{detail.call}" unless status
+        if busy.call(status)
+          abort "pslowtick timeout switch stayed busy\n#{detail.call}" if clock.call >= deadline
+          sleep 0.2
+          next
+        end
+        abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}"
+      end
+      # The switch rolls back after TERM; on the installed Mac that calls launchd and may call
+      # Tailscale (20 s per call), so let it finish instead of killing it mid-rollback.
+      before = children.call(pid)
+      Process.kill("TERM", pid) rescue nil
+      term_at = clock.call
+      STDERR.puts format("info: pslowtick TERM sent %.1f s after the switch started", term_at - spawned_at)
+      STDERR.puts "info: switch children at TERM: #{before.empty? ? "none" : before.join(" | ")}"
+      sleep 3
+      later = children.call(pid)
+      STDERR.puts "info: switch children 3 s after TERM: #{later.empty? ? "none" : later.join(" | ")}"
+      begin
+        Timeout.timeout(90) { _, status = Process.wait2(pid) }
+      rescue Timeout::Error
+        evidence = detail.call
+        Process.kill("KILL", pid) rescue nil
+        Process.wait2(pid) rescue nil
+        abort "pslowtick timeout switch did not finish its rollback within 90 s of TERM\n#{evidence}"
+      end
+      STDERR.puts format("info: pslowtick switch rollback after TERM took %.1f s", clock.call - term_at)
+      unless status.exitstatus == 1
+        abort "pslowtick switch did not stop on TERM: exit #{status.exitstatus} " \
+              "#{format("%.1f", clock.call - term_at)} s after TERM\n#{detail.call}"
+      end
+      break
+    end
+  ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" 2>"$PS_WORK/pslowtick.err" || {
+    /bin/cat -- "$PS_WORK/pslowtick.err" >&2
+    ps_die "pslowtick timeout rollback proof: $(/usr/bin/awk '!/^info: /{print; exit}' "$PS_WORK/pslowtick.err")" 1
+  }
+  /bin/cat -- "$PS_WORK/pslowtick.err" >&2
+  ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after timeout proof rollback'
+  [[ ! -e $(ps_owner_plist pslowtick) && ! -L $(ps_owner_plist pslowtick) ]] ||
+    ps_die 'pslowtick plist remains after timeout proof' 1
+  if ps_owner_loaded pslowtick; then ps_die 'pslowtick job remains loaded after timeout proof' 1; fi
+  ps_expect_pending_timeout pslowtick
+  ps_owner_ug_log --config "$PS_INSTALLED_HOST" pslowtick --last 20 --json ||
+    ps_die 'owner ug-log pslowtick failed' 1
+  ps_expect_log_since 'service pslowtick timed out' "$(<"$PS_WORK/owner-log.out")" 'pslowtick timeout log line'
+  ps_check_applied_empty
+  /bin/rm -f -- "$state_file"
   ps_prepare_old_job
   old_before=$(ps_owner_marker_count old)
   ps_old_job_locked || ps_die 'old test job is not loaded before rollback test' 1
-  ps_prepare_handover_proof pslowtick proof-timeout
-  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id proof-timeout --wait 6 on pslowtick
+  move=$(ps_proof_move_id proof-timeout)
+  ps_prepare_handover_proof pslowtick "$move"
+  ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" \
+    --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" \
+    --move-id "$move" --wait 6 on pslowtick
   ps_expect_eq 124 "$PS_SWITCH_RC" 'timed timeout switch ends with 124'
   ps_expect_eq switch-timeout "$(ps_json_scalar "$PS_WORK/switch.json" id)" 'timed timeout error id'
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list restored after timeout rollback'
@@ -3098,10 +3504,6 @@ ps_proof_timed_timeout_rollback() {
   ps_wait_owner_marker old $((old_before + 1)) 15 ||
     ps_die 'old test job did not run again after rollback' 1
   [[ $(ps_old_disabled_line) != disabled ]] || ps_die 'old test job stayed disabled after rollback restore' 1
-  ps_expect_pending_timeout pslowtick
-  "$PS_FOLDER/bin/ug-log" --config "$PS_INSTALLED_HOST" pslowtick --last 20 --json >"$PS_WORK/owner-log.out" 2>"$PS_WORK/owner-log.err" ||
-    ps_die 'owner ug-log pslowtick failed' 1
-  ps_expect_log_since 'service pslowtick timed out' "$(<"$PS_WORK/owner-log.out")" 'pslowtick timeout log line'
   ps_check_applied_empty
   ps_stop_old_job
   if ps_old_job_locked; then ps_die 'old test job is still loaded after cleanup' 1; fi
@@ -3129,7 +3531,7 @@ RUBY
   ps_agent_sh "p=\"\$HOME/.local/state/ug-data/$PS_TOOL_NAME/proof-$PS_PROOF_TOKEN\"
     if [ -e \"\$p\" ] || [ -L \"\$p\" ]; then exit 2; fi
     umask 077
-    /bin/mkdir -p -- \"\$p\" && /bin/chmod 700 -- \"\$p\""
+    /bin/mkdir -p -- \"\$p\" && /bin/chmod -- 700 \"\$p\""
   [[ $PS_AGENT_RC == 0 ]] || ps_die 'cannot create the declared writable data directory' 1
   ps_switch_capture --wait 20 on aone
   ps_expect_eq 0 "$PS_SWITCH_RC" 'enable isolated on-call tool'
@@ -3163,7 +3565,8 @@ ps_proof_final_cleanup() {
   ps_wait_status_ok "$PS_LAST_COMMIT"
   ps_check_applied_empty
   ps_check_no_fixture_plists
-  ps_check_no_agent_plists_any
+  ps_check_no_agent_plists_any ||
+    ps_die 'cannot confirm the agent LaunchAgents folder is clear of service plists' 1
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list at final commit'
   if ps_owner_loaded ptick; then ps_die 'ptick still loaded after deletion' 1; fi
   if (( PS_SERVE )); then
@@ -3236,6 +3639,243 @@ ps_proof_live_unchanged() {
   ps_ok 'proof root distinct; live launchd and tool/wish snapshots unchanged; no applied routes remain'
 }
 
+# Collect-all classification for ps_main:
+# Fatal prerequisites and cleanup stages (a failure stops the run as before):
+#   ps_init: preflight, work/remote/fixture preparation, host check, SSH open,
+#     runtime install (setup/install, SSH open and runtime install are fatal)
+#   ps_proof_serve (with --serve): final_cleanup depends on its live route/page
+#   ps_proof_final_cleanup: removes the runtime; teardown and live checks depend on it
+#   ps_teardown, ps_proof_live_unchanged, ps_remove_work: final cleanup and checks
+# Independent proofs (collected; a failure records step/message/diagnostics,
+# resets the proof state and the next proof runs):
+#   ps_proof_installed_matrix, ps_proof_disabled_default,
+#   ps_proof_boundaries_base, ps_proof_protection, ps_proof_invalid_push,
+#   ps_proof_agent_timed, ps_proof_owner_timed_switch,
+#   ps_proof_service_error_status, ps_proof_always_keepalive,
+#   ps_proof_calendar_and_oncall, ps_proof_oncall_timeout_and_route,
+#   ps_proof_requires_tool, ps_proof_timed_timeout_rollback,
+#   ps_proof_state_boundary
+ps_collect_save_state() {
+  local out=$1
+  [[ -n $out ]] || return 0
+  {
+    printf 'PS_LAST_COMMIT=%q\n' "${PS_LAST_COMMIT:-}"
+    printf 'PS_INITIAL_COMMIT=%q\n' "${PS_INITIAL_COMMIT:-}"
+    printf 'PS_TOOL_SWITCHED=%q\n' "${PS_TOOL_SWITCHED:-0}"
+    printf 'PS_OLD_JOB_OWNED=%q\n' "${PS_OLD_JOB_OWNED:-0}"
+    printf 'PS_FIXTURE_OWNED=%q\n' "${PS_FIXTURE_OWNED:-0}"
+    printf 'PS_LOCK_PID=%q\n' "${PS_LOCK_PID:-}"
+    printf 'PS_MATRIX_PAUSED=%q\n' "${PS_MATRIX_PAUSED:-0}"
+    printf 'PS_MATRIX_RECOVERY_FAILED=%q\n' "${PS_MATRIX_RECOVERY_FAILED:-0}"
+    printf 'PS_SERVE_STARTED=%q\n' "${PS_SERVE_STARTED:-0}"
+    printf 'PS_SERVE_PID=%q\n' "${PS_SERVE_PID:-}"
+  } >"$out" 2>/dev/null || true
+  return 0
+}
+
+ps_collect_exit() {
+  local rc=$1 step='' msg=''
+  if (( rc != 0 )) && [[ -n ${PS_COLLECT_FAIL_MSG:-} && ! -s $PS_COLLECT_FAIL_MSG ]]; then
+    step=${PS_CURRENT_STEP:-${PS_COLLECT_PROOF:-}}
+    msg="proof stopped with exit $rc"
+    if [[ -n ${PS_COLLECT_FAIL_STEP:-} ]]; then printf '%s\n' "$step" >"$PS_COLLECT_FAIL_STEP"; fi
+    printf '%s\n' "$msg" >"$PS_COLLECT_FAIL_MSG"
+    if [[ -n ${PS_COLLECT_FAIL_LOG:-} ]]; then
+      {
+        printf '=== %s: %s (exit %s) ===\n' "${PS_COLLECT_PROOF:-}" "$step" "$rc"
+        printf 'message: %s\n' "$msg"
+        ps_diag_print
+        printf '\n'
+      } >>"$PS_COLLECT_FAIL_LOG" 2>/dev/null || true
+    fi
+    if [[ -n ${PS_COLLECT_FAIL_DIAG:-} ]]; then
+      ps_diag_print >"$PS_COLLECT_FAIL_DIAG" 2>/dev/null || true
+    fi
+  fi
+  ps_collect_save_state "${PS_COLLECT_STATE_FILE:-}" || true
+}
+
+ps_collect_restore_file() {
+  local baseline=$1 rel=$2 tmp="$PS_WORK/collect-restore.tmp"
+  [[ -n $baseline ]] || return 1
+  ps_git -C "$PS_CHECKOUT" cat-file -e "$baseline:$rel" 2>/dev/null || return 1
+  if ps_git -C "$PS_CHECKOUT" show "$baseline:$rel" >"$tmp" 2>/dev/null &&
+     /bin/mv -f "$tmp" "$PS_CHECKOUT/$rel" &&
+     /bin/chmod 600 "$PS_CHECKOUT/$rel"; then
+    return 0
+  fi
+  /bin/rm -f -- "$tmp" 2>/dev/null || true
+  return 1
+}
+
+ps_collect_recover() {
+  local name=$1 baseline=$2 bad=0 rc=0 rel=''
+  local cstate="$PS_WORK/collect-cleanup-state"
+  local cout="$PS_WORK/collect-cleanup.out" cerr="$PS_WORK/collect-cleanup.err"
+  printf '\n== Reset proof state after failed %s ==\n' "$name"
+  if (( PS_MATRIX_PAUSED )); then
+    if ps_matrix_restore_and_resume; then
+      PS_MATRIX_PAUSED=0
+    else
+      printf 'recovery: cannot restore the initial delivery and resume sync after %s\n' "$name" >&2
+      ps_diag_print >&2
+      return 1
+    fi
+  fi
+  if (( PS_RUNTIME_OWNED )); then
+    /bin/rm -f -- "$cstate" "$cout" "$cerr" 2>/dev/null || true
+    set +e
+    (
+      set -e
+      PS_COLLECT_PROOF=''
+      PS_COLLECT_FAIL_MSG=''
+      PS_COLLECT_STATE_FILE=$cstate
+      trap 'ps_collect_exit "$?"' EXIT
+      ps_cleanup_services
+    ) >"$cout" 2>"$cerr"
+    rc=$?
+    set -e
+    if [[ -f $cstate ]]; then
+      # shellcheck disable=SC1090
+      source "$cstate" || true
+    fi
+    if (( rc != 0 )); then
+      printf 'recovery: service cleanup exited %s after %s\n' "$rc" "$name" >&2
+      ps_diag_file 'service cleanup stderr' "$cerr" >&2
+      ps_diag_file 'service cleanup stdout' "$cout" >&2
+      bad=1
+    fi
+  fi
+  ps_stop_lock_helper || bad=1
+  if declare -F pd_stop_holder >/dev/null && ! pd_stop_holder; then
+    printf 'recovery: could not stop the lock holder after %s\n' "$name" >&2
+    bad=1
+  fi
+  if (( PS_TOOL_SWITCHED )); then
+    if ! ps_tool_restore_best_effort 120; then
+      printf 'recovery: cannot restore proof tool %s after %s\n' "$PS_TOOL_NAME" "$name" >&2
+      bad=1
+    fi
+  fi
+  for rel in places.yml services.yml tools.yml; do
+    if ! ps_collect_restore_file "$baseline" "$rel"; then
+      printf 'recovery: cannot restore %s from %s after %s\n' "$rel" "$(ps_short "$baseline")" "$name" >&2
+      bad=1
+    fi
+  done
+  if [[ -n ${PS_CHECKOUT:-} && -d $PS_CHECKOUT/.git ]]; then
+    if ps_commit_push 'proof recovery: restore proof state'; then
+      PS_INITIAL_COMMIT=$PS_LAST_COMMIT
+      if ! ps_wait_status_ok "$PS_LAST_COMMIT"; then
+        printf 'recovery: status was not ok at %s after %s\n' "$(ps_short "$PS_LAST_COMMIT")" "$name" >&2
+        bad=1
+      fi
+    else
+      bad=1
+    fi
+  else
+    bad=1
+  fi
+  /bin/rm -f -- "$cstate" "$cout" "$cerr" 2>/dev/null || true
+  PS_DIAG_KIND=''
+  if (( bad )); then
+    printf 'recovery: state reset after %s was incomplete\n' "$name" >&2
+    return 1
+  fi
+  return 0
+}
+
+ps_collect_run() {
+  local name=$1 baseline=$PS_LAST_COMMIT rc=0 step='' msg='' line=''
+  local state="$PS_WORK/collect-state"
+  local step_file="$PS_WORK/collect-fail.step"
+  local msg_file="$PS_WORK/collect-fail.msg"
+  local diag_file="$PS_WORK/collect-fail.diag"
+  local log_file="$PS_WORK/collect-failures.log"
+  PS_PROOF_TOTAL=$((PS_PROOF_TOTAL + 1))
+  /bin/rm -f -- "$state" "$step_file" "$msg_file" "$diag_file" 2>/dev/null || true
+  set +e
+  (
+    set -e
+    PS_COLLECT_PROOF=$name
+    PS_COLLECT_STATE_FILE=$state
+    PS_COLLECT_FAIL_STEP=$step_file
+    PS_COLLECT_FAIL_MSG=$msg_file
+    PS_COLLECT_FAIL_DIAG=$diag_file
+    PS_COLLECT_FAIL_LOG=$log_file
+    PS_CURRENT_STEP=''
+    PS_DIAG_KIND=''
+    PS_DIAG_OUT_FILE=''
+    PS_DIAG_ERR_FILE=''
+    PS_DIAG_LABEL=''
+    PS_DIAG_RC=0
+    PS_AGENT_RC=0
+    PS_AGENT_OUT=''
+    PS_AGENT_ERR=''
+    PS_SWITCH_RC=0
+    PS_SWITCH_OUT=''
+    PS_SWITCH_ERR=''
+    PS_OWNER_RC=0
+    PS_OWNER_OUT=''
+    PS_OWNER_ERR=''
+    trap 'ps_collect_exit "$?"' EXIT
+    "$name"
+  )
+  rc=$?
+  set -e
+  if [[ -f $state ]]; then
+    # shellcheck disable=SC1090
+    source "$state" || true
+  fi
+  if (( rc != 0 )); then
+    step='unknown step'
+    if [[ -s $step_file ]]; then step=$(<"$step_file"); fi
+    msg=''
+    if [[ -s $msg_file ]]; then msg=$(<"$msg_file"); fi
+    if [[ -z $msg ]]; then msg="proof failed with exit $rc"; fi
+    if [[ -s $diag_file ]]; then
+      printf 'FAIL: %s\n' "$msg" >&2
+      /bin/cat "$diag_file" >&2 || true
+    fi
+    PS_FAIL_COUNT=$((PS_FAIL_COUNT + 1))
+    line="FAIL: $name [$step]: ${msg//$'\n'/ }"
+    PS_FAIL_SUMMARIES+=("$line")
+    if ! ps_collect_recover "$name" "$baseline"; then
+      PS_COLLECT_RECOVERY_FAILED=1
+      PS_COLLECT_RECOVERY_PROOF=$name
+    fi
+  fi
+  /bin/rm -f -- "$state" "$step_file" "$msg_file" "$diag_file" 2>/dev/null || true
+  return 0
+}
+
+ps_collect_proofs() {
+  local name
+  for name in ps_proof_installed_matrix ps_proof_disabled_default \
+              ps_proof_boundaries_base ps_proof_protection ps_proof_invalid_push \
+              ps_proof_agent_timed ps_proof_owner_timed_switch \
+              ps_proof_service_error_status ps_proof_always_keepalive \
+              ps_proof_calendar_and_oncall ps_proof_oncall_timeout_and_route \
+              ps_proof_requires_tool ps_proof_timed_timeout_rollback \
+              ps_proof_state_boundary; do
+    if (( PS_COLLECT_RECOVERY_FAILED )); then break; fi
+    ps_collect_run "$name"
+  done
+  return 0
+}
+
+ps_print_fail_summary() {
+  local line
+  printf '\n' >&2
+  for line in ${PS_FAIL_SUMMARIES[@]+"${PS_FAIL_SUMMARIES[@]}"}; do
+    printf '%s\n' "$line" >&2
+  done
+  if (( PS_COLLECT_RECOVERY_FAILED )); then
+    printf 'FAIL: recovery after %s did not restore proof state\n' "$PS_COLLECT_RECOVERY_PROOF" >&2
+  fi
+  printf 'FAIL %s of %s proofs\n' "$PS_FAIL_COUNT" "$PS_PROOF_TOTAL" >&2
+}
+
 ps_report_unproven() {
   cat <<'TEXT'
 
@@ -3256,7 +3896,7 @@ ps_on_exit() {
     ps_ssh_close
     exit "$rc"
   fi
-  ps_stop_lock_helper
+  ps_stop_lock_helper || printf 'cleanup: the services.lock helper %s is still running\n' "${PS_LOCK_PID:-}" >&2
   if [[ ${PS_MATRIX_PAUSED:-0} == 1 ]]; then
     if ps_matrix_restore_and_resume; then
       PS_MATRIX_PAUSED=0
@@ -3322,20 +3962,17 @@ ps_main() {
   source "$PS_REPO/tests/prove-serve.bash"
   PS_HOST_EXTRA_YAML=''
   ps_init "$@"
-  ps_proof_disabled_default
-  ps_proof_boundaries_base
-  ps_proof_protection
-  ps_proof_invalid_push
-  ps_proof_agent_timed
-  ps_proof_owner_timed_switch
-  ps_proof_service_error_status
-  ps_proof_always_keepalive
-  ps_proof_calendar_and_oncall
-  ps_proof_oncall_timeout_and_route
-  ps_proof_requires_tool
-  ps_proof_timed_timeout_rollback
-  ps_proof_state_boundary
-  if (( PS_SERVE )); then ps_proof_serve; fi
+  ps_collect_proofs
+  if (( PS_COLLECT_RECOVERY_FAILED )); then
+    ps_print_fail_summary
+    exit 1
+  fi
+  PS_DIAG_KIND=''
+  if (( PS_SERVE )); then ps_collect_run ps_proof_serve; fi
+  if (( PS_FAIL_COUNT > 0 || PS_COLLECT_RECOVERY_FAILED )); then
+    ps_print_fail_summary
+    exit 1
+  fi
   ps_proof_final_cleanup
   ps_teardown || ps_die 'teardown verification failed after the proof' 1
   ps_proof_live_unchanged

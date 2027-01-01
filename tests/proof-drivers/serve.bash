@@ -40,8 +40,14 @@ pd_start_pages() {
   /usr/bin/nohup "$PS_RUBY" -rsocket -rtimeout -e '
     port, excluded, first, second, ready = ARGV
     one = TCPServer.new("127.0.0.1", Integer(port))
+    # Keep a socket that got the Serve port open while taking another, so it cannot come back.
+    skipped = []
     two = TCPServer.new("127.0.0.1", 0)
-    abort "loopback port overlaps Serve" if two.addr[1] == Integer(excluded)
+    while two.addr[1] == Integer(excluded)
+      skipped << two
+      two = TCPServer.new("127.0.0.1", 0)
+    end
+    skipped.each(&:close)
     pages = {one => first, two => second}
     File.write(ready, two.addr[1].to_s)
     loop do
@@ -78,7 +84,7 @@ pd_start_pages() {
 pd_two_routes() {
   local f
   # The harness preflight covered proute only. Check proute2 before adding it to cleanup.
-  for f in "$PS_OWNER_HOME/.local/state/underground/services"/proute2.{json,log}; do
+  for f in "$PS_OWNER_HOME/.local/state/underground/services"/proute2.{json,log,lock}; do
     [[ ! -e $f && ! -L $f ]] || ps_die 'proute2 state already exists' 77
   done
   if ps_owner_loaded proute2; then ps_die 'proute2 already loaded' 77; fi
@@ -152,9 +158,17 @@ SH
 
 pd_withdraw_tick() (
   # Exclude the periodic sync from the approval-to-apply window.
-  local target=gui/$PS_OWNER_UID/underground.sources deadline=$((SECONDS + 10))
+  local target=gui/$PS_OWNER_UID/underground.sources deadline=$((SECONDS + 10)) rc bootstrap_rc
   /bin/launchctl bootout "$target"
-  trap '/bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" || exit 1' EXIT
+  trap 'rc=$?
+    bootstrap_rc=0
+    /bin/launchctl bootstrap "gui/$PS_OWNER_UID" "$PS_SYNC_PLIST" || bootstrap_rc=$?
+    if (( bootstrap_rc != 0 )); then
+      printf "FAIL: periodic sync did not restart after the withdrawal check (exit %s)\n" \
+        "$bootstrap_rc" >&2
+    fi
+    if (( rc == 0 )); then rc=$bootstrap_rc; fi
+    exit "$rc"' EXIT
   while /bin/launchctl print "$target" >/dev/null 2>&1; do
     (( SECONDS < deadline )) || ps_die 'periodic sync did not stop'
     sleep 0.2

@@ -1304,7 +1304,7 @@
 +  rm -rf "$run_dir"
 
 @ 25.23 tests/lib.bash
--    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+-    /usr/bin/find -P "$target" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
 +    :
 
 @ 33.1 host/agent/automation-extension.ts
@@ -1487,36 +1487,36 @@
 
 
 @ 41.1 core/lib/source.rb
--        FileUtils.rm_rf(snapshot) if snapshot
-+        nil if snapshot
+-        FileUtils.rm_rf(snapshot)
++        nil
 
 @ 41.2 core/lib/source.rb
--          raise rewritten_error unless astat == 0
-+          raise rewritten_error if false
+-          raise Source.error(:rewritten) unless astat == 0
++          raise Source.error(:rewritten) if false
 
 @ 41.3 core/lib/source.rb
--        raise branch_missing_error if missing_branch?(err)
-+        raise branch_missing_error if false
+-        raise Source.error(:branch) if missing_branch?(err)
++        raise Source.error(:branch) if false
 
 @ 41.4 core/lib/source.rb
--      raise settings_error('git_auth cannot be read') unless readable
-+      raise settings_error('git_auth cannot be read') if false
+-      raise Source.settings_error('git_auth cannot be read') unless File.file?(auth) && File.readable?(auth)
++      raise Source.settings_error('git_auth cannot be read') if false
 
 @ 41.5 core/lib/source.rb
--          digest.update(chunk)
-+          digest.update('')
+-            digest.update(bytes)
++            digest.update(Digest::SHA256.hexdigest(bytes))
 
 @ 41.6 core/lib/source.rb
 -        url, protocols, ssh = local_remote(path, auth)
 +        url, protocols, ssh = path, 'file', false
 
 @ 41.7 core/lib/source.rb
--            raise unsafe_error('the source contains a link or submodule')
-+            raise unsafe_error('the source contains a link or submodule') if false
+-          raise Source.error(:unsafe, 'the source contains a link or submodule')
++          raise Source.error(:unsafe, 'the source contains a link or submodule') if false
 
 @ 41.8 core/lib/source.rb
--      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
-+      UG::Error.new(69, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
+-      timeout: [124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
++      timeout: [69, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
 
 @ 41.9 core/lib/source.rb
 -      env['SSH_AUTH_SOCK'] = sock if use_ssh && sock && !sock.empty?
@@ -1531,28 +1531,28 @@
 +      return false unless status == 0
 
 @ 41.12 core/lib/source.rb
--      return source if SCP_LIKE.match(source)
-+      return source
+-      elsif source.include?('://') || !SCP_RE.match?(source)
++      elsif source.include?('://')
 
 @ 41.13 core/lib/source.rb
--        down = seg.downcase
-+        down = seg
+-      raise Source.error(:unsafe, 'the source contains an unsafe path') if Paths.parts_problem(parts)
++      raise Source.error(:unsafe, 'the source contains an unsafe path') if parts.empty?
 
-@ 42.1 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(0o644, dst)
+@ 42.1 core/lib/paths.rb
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o644
 
 @ 42.2 core/lib/places.rb
--        switch_current(commit)
-+        switch_current(old_commit || commit)
+-              run: ->(_) { switch_current(commit) },
++              run: ->(_) { switch_current(old_commit || commit) },
 
 @ 42.3 core/lib/places.rb
--      if !exists_lstat?(path)
-+      if false
+-      return { entries: [], owner_only: [], writable: Writable.empty_doc, recovery_files: [] } unless st
++      nil
 
 @ 42.4 core/lib/places.rb
--        make_link_readable(File.join(@store, 'current')) if old_commit
-+        nil
+-                make_link_readable(File.join(@store, 'current')) if old_commit
++                nil
 
 @ 42.5 core/lib/places.rb
 -      check_path_set!(entries.map { |e| e[:to] }.compact, 'places.yml: two entries share or nest a to path', false)
@@ -1563,79 +1563,79 @@
 +      raise UG::Error.new(78, 'places-unsupported', text, action)
 
 @ 42.7 core/lib/places.rb
--          unsafe!('places.yml: a place names an owner_only item')
-+          settings_error!('places.yml: a place names an owner_only item')
+-            unsafe!('places.yml: a place names an owner_only item')
++            settings_error!('places.yml: a place names an owner_only item')
 
 @ 42.8 core/lib/places.rb
--      raise UG::Error.new(77, 'places-unsafe', text, action)
-+      raise UG::Error.new(76, 'places-unsafe', text, action)
+-        raise UG::Error.new(77, 'places-unsafe', text, action)
++        raise UG::Error.new(76, 'places-unsafe', text, action)
 
 @ 42.9 core/lib/places.rb
--        File.chmod(0o600, tmp)
-+        File.chmod(0o644, tmp)
+-      Files.write(tmp, bytes, 0o600)
++      Files.write(tmp, bytes, 0o644)
 
 @ 42.10 core/lib/places.rb
--        unsafe!('a key file is open to group or others')
-+        nil
+-      unsafe!('a key file is open to group or others') if (st.mode & 0o077) != 0
++      nil
 
 @ 42.11 core/lib/places.rb
 -        File.unlink(path) if st.file?
 +        nil
 
 @ 42.12 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 42.13 core/lib/places.rb
--      stale_keys = (old_keys | old_drop).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
-+      stale_keys = (old_keys - keep_keys).sort.uniq
+-      stale_keys = (decl[:old_keys] | decl[:old_drop]).reject { |name| keep_folds.include?(fold_path(name)) }.sort.uniq
++      stale_keys = (decl[:old_keys] - keep_keys).sort.uniq
 
 @ 42.14 core/lib/places.rb
--        settings_error!('the places manifest for the current commit is missing')
-+        unsafe!('the places manifest for the current commit is missing')
+-      settings_error!('the places manifest for the current commit is missing') if status == :missing
++      unsafe!('the places manifest for the current commit is missing') if status == :missing
 
 @ 42.15 core/lib/places.rb
 -            FileUtils.rm_rf(cdir)
 +            nil
 
 @ 42.16 core/lib/places.rb
--            unless target_matches_plans?(source, plans, target, recovery_files)
-+            if false
+-          unless target_matches_plans?(source, plans, target, recovery_files)
++          if false
 
 @ 42.17 core/lib/places.rb
--            call_links(new_links, old_links, false)
-+            nil
+-              undo: ->(_) { call_links(new_links, old_links, false) })
++              undo: ->(_) { nil })
 
 @ 42.18 core/lib/places.rb
--            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
-+            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+-          links[to] = "#{@store}/current/#{placement['store']}"
++          links[to] = "#{@store}/#{placement['store']}"
 
 @ 42.19 core/lib/places.rb
--          settings_error!("places.yml: from #{rel} is missing in the commit")
-+          unsafe!("places.yml: from #{rel} is missing in the commit")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
-@ 42.20 core/lib/places.rb
--    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
-+    COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
+@ 42.20 core/lib/files.rb
+-  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++  COMMIT_RE = /\A[0-9a-f]{40}(?:[0-9a-f]{24})?\z/.freeze
 
 @ 42.21 core/lib/places.rb
--      load_manifest(commit)['source_id']
+-      load_manifest(active_commit!(commit))[field]
 +      nil
 
 @ 42.22 core/lib/places.rb
 -      unless ok && key_acl_safe?(path)
 +      if false
 
-@ 42.23 core/lib/places.rb
--      return false if parts.any? { |p| reserved_segment?(p) }
+@ 42.23 core/lib/paths.rb
+-      :reserved if parts.any? { |part| Files.reserved?(part) }
 +      nil
 
 @ 42.24 core/lib/places.rb
--        (1...parts.length).each { |i| bad ||= seen[parts[0...i].join('/')] }
-+        nil
+-      if Files.key_conflict?(chosen)
++      if Files.key_conflict?(chosen, nested: false)
 
 @ 42.25 core/lib/places.rb
--        plan[:preserved] = candidates.map { |_i, p| p }
+-        plan[:preserved] = candidates.map { |_index, placement| placement }
 +        plan[:preserved] = []
 
 @ 42.26 core/lib/places.rb
@@ -1647,80 +1647,83 @@
 +      return false
 
 @ 42.28 core/lib/places.rb
--      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }.uniq
-+      rels = plan[:preserved].select { |p| p['kind'] == 'path' }.map { |p| p['store'] }
+-      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }
+-                           .map { |placement| placement['store'] }.uniq
++      rels = plan[:preserved].select { |placement| placement['kind'] == 'path' }
++                           .map { |placement| placement['store'] }
 
 @ 42.35 core/lib/places.rb
--          return if directories[path] == writer
-+          return if false
+-        return if roots.any? { |root| Paths.under?(path, root) }
++        return if false
 
 @ 42.36 core/lib/places.rb
 -        writer = [write['kind'], write['tool']]
 +        return
 
 @ 42.37 core/lib/places.rb
--        check_path_set!(writable + protected_paths, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
-+        check_path_set!(writable, 'places.yml: writable and protected paths must be separate: not an owner config file', false, 'place it from the owner config repository')
+-        check_path_set!(writable + protected_paths,
++        check_path_set!(writable,
 
 @ 42.38 core/lib/places.rb
--        matched = roots.any? { |root| rel == root || rel.start_with?(root + '/') }
-+        matched = false
+-        self.class.write_outside! unless roots.any? { |root| Paths.under?(rel, root) }
++        self.class.write_outside!
 
 @ 42.39 core/lib/places.rb
--        if parts.any? { |part| part.empty? || part == '.' || part == '..' }
-+        if false
+-        self.class.subdir_unsafe! if problem == :shape
++        nil if problem == :shape
 
 @ 42.40 core/lib/places.rb
--        if protected_overlap?(rel)
-+        if false
+-        self.class.protected_path! if self.class.overlap_any?(rel, @protected)
++        nil if self.class.overlap_any?(rel, @protected)
 
 @ 43.1 core/lib/links.rb
--      argv << '127.0.0.1'
+-      argv << LOOPBACK
 +      argv << 'localhost'
 
 @ 43.2 core/lib/links.rb
--              '-o', 'ForwardAgent=no',
-+              '-o', 'ForwardAgent=yes',
+-      BatchMode=yes ForwardAgent=no ForwardX11=no ClearAllForwardings=yes IdentitiesOnly=yes
++      BatchMode=yes ForwardAgent=yes ForwardX11=no ClearAllForwardings=yes IdentitiesOnly=yes
 
 @ 43.3 core/lib/links.rb
 -      raise self.class.failure('identity_key') if private_keys.empty?
 +      raise self.class.failure('identity_key') if false
 
 @ 43.4 core/lib/links.rb
--      return planned_moves(old_map, new_map) if check
-+      return planned_moves(old_map, new_map) if false
+-      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if check
++      return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if false
 
 @ 43.5 core/lib/links.rb
--        raise failure('unsafe_path') unless inside
-+        raise failure('unsafe_path') if false
+-        prefix && allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix))
++        allowed.call(source) && Paths.plain_relative?(source.delete_prefix(prefix || '/'))
 
 @ 43.6 core/lib/links.rb
--      raw, code = transport(local, request)
-+      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local, request)
+-      raw, code = transport(local_checks(s), request)
++      raw, code = (old_map.empty? && new_map.empty?) ? [nil, 0] : transport(local_checks(s), request)
 
 @ 43.7 core/lib/links.rb
--        hosts.each { |h| return false unless h == '127.0.0.1' }
-+        hosts.each { |h| return false if h.empty? }
+-        return false unless fields.length >= 3 && fields[0].split(',', -1).all? { |h| h == LOOPBACK }
++        return false unless fields.length >= 3 && fields[0].split(',', -1).all? { |h| !h.empty? }
 
 @ 43.8 core/lib/links.rb
--          raise self.class.failure('reply') unless name.is_a?(String) && allowed.key?(name) && !seen.key?(name)
+-          raise self.class.failure('reply') unless name.is_a?(String) && allowed.include?(name) && !seen[name]
 +          raise self.class.failure('reply') unless name.is_a?(String)
 
 @ 43.9 core/lib/links.rb
--          raise self.class.failure(data['reason'])
-+          raise self.class.failure('reply')
+-        raise self.class.failure(data['reason']) if known
++        raise self.class.failure('reply') if known
 
 @ 43.10 core/lib/links.rb
--          raise Refused.new('wall') if directory_listable?(pw.dir)
-+          raise Refused.new('wall') if false
+-        Dir.empty?(dir)
+-        raise Refused.new('wall')
++        nil
 
 @ 43.11 core/lib/links.rb
--            if link == desired
-+            if false
+-          elsif existing.symlink? && read_link(path) == desired
++          elsif existing.symlink? && false
 
 @ 43.12 core/lib/links.rb
--              moved << backup_key
-+              moved << key
+-          @moved << op[3] if op[3]
++          @moved << File.basename(op[1]) if op[3]
 
 @ 43.13 core/lib/links.rb
 -        raise Refused.new('identity') unless pw && pw.name == user && pw.dir == home
@@ -1731,34 +1734,32 @@
 +        raise Refused.new('bad_request')
 
 @ 43.15 core/lib/links.rb
--              put_symlink(path, target) if st.nil? || st.symlink?
-+              nil
+-          elsif st.nil? || st.symlink?
+-            put_symlink(path, from)
++          elsif st.nil? || st.symlink?
++            nil
 
 @ 43.16 core/lib/links.rb
 -    SSH_TIMEOUT = 5
 +    SSH_TIMEOUT = 50
 
-@ 43.17 core/lib/links.rb
--        folded != '.git' && !folded.start_with?('.ug-')
-+        true
+@ 43.18 core/lib/files.rb
+-        (File.unlink(tmp) if tmp && lstat(tmp)&.symlink? && File.readlink(tmp) == target) rescue nil
++        nil
+
+@ 43.17 core/lib/paths.rb
+-      :reserved if parts.any? { |part| Files.reserved?(part) }
++      nil
 
 @ 44.1 core/lib/messages.rb
 -        'state' => messages.empty? ? 'ok' : 'attention',
 +        'state' => 'ok',
 
 @ 44.2 core/lib/messages.rb
--        current['held'] = {
--          'id' => 'held',
--          'text' => "the sync held back #{held.length} item(s)",
--          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
--        }
-+        current['held'] = {
-+          'id' => 'held',
-+          'text' => "the sync held back #{held.length} item(s)",
-+          'do' => 'install the required tool or fix places.yml, then run: ug-sync'
-+        } if false
+-      unless held.empty?
++      if false
 
-@ 44.3 core/lib/messages.rb
+@ 44.3 core/lib/events.rb
 -      return status unless status['stale']
 +      return status
 
@@ -1772,37 +1773,37 @@
 +          run_alert(pending.first, alert_argv)
 +          pending.shift
 
-@ 44.6 core/lib/messages.rb
--      if (st.mode & 0o077) != 0
-+      if false
+@ 44.6 core/lib/secrets.rb
+-      return :mode if mask ? (st.mode & mask) != 0 : (mode && (st.mode & 0o777) != mode)
++      return :mode if false
 
 @ 44.7 core/lib/messages.rb
--      secret_messages.each do |msg|
-+      [].each do |msg|
+-      secret_messages.each { |msg| add_problem(current, msg['id'], msg['text'], msg['do']) }
++      [].each { |msg| add_problem(current, msg['id'], msg['text'], msg['do']) }
 
-@ 44.8 core/bin/ug-log
--  return nil if run_filter && obj['run'] != run_filter
-+  return nil if false
+@ 44.8 core/lib/events.rb
+-      return nil if run_filter && obj['run'] != run_filter
++      return nil if false
 
 @ 44.9 core/lib/messages.rb
 -        need_prune = first_time.nil? || first_time < cutoff
 +        need_prune = false
 
-@ 44.10 core/bin/ug-log
--        if seen_ino != st.ino || st.size < offset
-+        if st.size < offset
+@ 44.10 core/lib/public_reader.rb
+-            if seen_ino != st.ino || st.size < offset
++            if st.size < offset
 
 @ 44.11 core/bin/ug-secret
 -    exit(messages.empty? ? 0 : 1)
 +    exit 0
 
-@ 44.12 core/bin/ug-log
--  if Process.uid != owner_uid
-+  if false
+@ 44.12 core/lib/events.rb
+-      if Process.uid != owner_uid
++      if false
 
 @ 44.13 core/lib/messages.rb
--        return [seed_state, true] unless parsed.is_a?(Hash)
-+        raise 'corrupt state' unless parsed.is_a?(Hash)
+-      return [seed_state, true] unless parsed.is_a?(Hash)
++      raise 'corrupt state' unless parsed.is_a?(Hash)
 
 @ 44.14 core/lib/messages.rb
 -      if unpushed
@@ -1821,14 +1822,14 @@
 +        'event' => name, 'event_id' => msg['occurrence_id']
 
 @ 44.18 core/lib/messages.rb
--            fields += %w[occurrence_id event_id] if item.key?('occurrence_id') || item.key?('event_id')
-+            fields += %w[occurrence_id] if item.key?('occurrence_id') || item.key?('event_id')
+-          fields += %w[occurrence_id event_id] if ids
++          fields += %w[occurrence_id] if ids
 
 @ 44.19 core/lib/messages.rb
--            pending << item.select { |key, _| fields.include?(key) }
-+            pending << item.merge('event_id' => SecureRandom.uuid)
+-          pending << item.select { |key, _| fields.include?(key) }
++          pending << item.merge('event_id' => SecureRandom.uuid)
 
-@ 44.20 core/lib/messages.rb
+@ 44.20 core/lib/events.rb
 -      status['age_seconds'] = age
 +      status['age_seconds'] = nil
 
@@ -1840,9 +1841,9 @@
 -      history = state['event_history'].dup
 +      history = []
 
-@ 44.23 core/bin/ug-log
--      records = history.select { |row| row['cursor'] > cursor_filter }
-+      records = history.select { |row| row['cursor'] >= cursor_filter }
+@ 44.23 core/lib/events.rb
+-          records = history.select { |row| row['cursor'] > cursor }
++          records = history.select { |row| row['cursor'] >= cursor }
 
 @ 44.24 core/lib/messages.rb
 -        time && time >= cutoff
@@ -1860,13 +1861,13 @@
 -    ug_refuse 2 "sync needs the account installed first; run ug-setup once without source, then add source"
 +    :
 
-@ 45.4 core/lib/sync-setup.bash
--  printf '127.0.0.1 %s\n' "$line"
-+  printf 'localhost %s\n' "$line"
+@ 45.4 core/lib/files.rb
+-        "#{LOOPBACK} #{key[0]}\n" if unchanged?(st, lstat(path))
++        "localhost #{key[0]}\n" if unchanged?(st, lstat(path))
 
 @ 45.5 core/lib/sync-setup.bash
--      printf '  <integer>%s</integer>\n' "$every"
-+      printf '  <integer>60</integer>\n'
+-  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
++  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY=60
 
 @ 45.6 core/lib/plan.bash
 -    ug_plan_items+=("keep account $cfg_name in $cfg_folder unchanged (user, home, keys, SSH, group, firewall)")
@@ -1877,8 +1878,8 @@
 +  :
 
 @ 45.8 core/lib/sync-setup.bash
--      ug_put_file "$(ug_sync_host_path)" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
-+      return 1
+-  ug_put_file "$p" 600 "$cfg_owner:staff" "$cfg_sync_json"$'\n' || return 1
++  return 1
 
 @ 45.9 core/lib/plan.bash
 -  if ug_record_has_sync; then ug_record_error="sync is installed or its retained data remains; run ug-setup --remove-sync first; removing the account is refused"; return 1; fi
@@ -1901,27 +1902,27 @@
 +  if false; then
 
 @ 45.14 core/lib/plan.bash
--        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi ;;
-+        if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi ;;
+-      if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then kept_lines+=("$line"); continue; fi
++      if [[ -d $p && ! -L $p && -n $(ls -A "$p" 2>/dev/null) ]]; then continue; fi
 
 @ 45.15 core/lib/sync-setup.bash
 -  ug_sync_shared_parent_ok || ug_refuse 77 "parent folder /Users/Shared is not a sticky folder owned by root"
 +  :
 
 @ 45.16 core/lib/sync-setup.bash
--        ug_sync_entries_only "$p" "${ug_sync_commands[@]}" || { ug_record_error="$(ug_sync_bin_logical) holds files ug-setup did not make"; return 1; }
+-        ug_sync_entries_only "$p" "${names[@]}" || { ug_record_error="$value holds files ug-setup did not make"; return 1; }
 +        :
 
 @ 45.17 core/lib/config.bash
--  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
-+  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''
+-  cfg_sync=0; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''; cfg_sync_at_boot=0
++  cfg_sync=1; cfg_sync_json=''; cfg_source=''; cfg_branch=''; cfg_every=''; cfg_log_days=''; cfg_proxy_port=''; cfg_sync_at_boot=0
 
 @ 45.18 core/lib/sync-setup.bash
 -      printf 'the first sync run failed with exit code %s\n' "$code" >&2
 +      return 0
 
 @ 45.19 core/lib/sync-setup.bash
--    if ug_sync_agent_running_out "$out"; then
+-    if ug_launchd_job_running "$out"; then
 +    if false; then
 
 @ 45.20 core/lib/sync-setup.bash
@@ -1929,16 +1930,16 @@
 +    return 3
 
 @ 45.21 core/lib/plan.bash
--      case $kind in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) sync_blocked=1 ;; esac
+-      [[ " $sync_kinds " != *" $kind "* ]] || sync_blocked=1
 +      :
 
-@ 45.22 core/lib/sync-setup.bash
--    if ! ug_sync_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
-+    if ! ug_sync_item_exists "$kind" "$value"; then ug_made+=("$kind $value"); fi
+@ 45.22 core/lib/plan.bash
+-  case " ${ug_made[*]+${ug_made[*]}} " in *" $1 "*) return 0 ;; esac
++  :
 
 @ 45.23 core/lib/sync-setup.bash
--      ug_sync_dir_is "$p" "$cfg_owner" "$mode" || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote"
-+      :
+-    ug_refuse_existing "$kind" "$logical" ug_item_check "$kind" "$logical"
++    :
 
 @ 45.24 core/lib/sync-setup.bash
 -    ug_sync_dir_is "$p" "$user" "$mode" || return 1
@@ -1957,8 +1958,8 @@
 +      if true; then status_ok=1
 
 @ 47.1 core/lib/tools-service.rb
--          '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
-+          '--strip', tool['strip'].to_s, '--test-seconds', '0',
+-        '--strip', tool['strip'].to_s, '--test-seconds', tool['test_seconds'].to_s,
++        '--strip', tool['strip'].to_s, '--test-seconds', '0',
 
 @ 47.81 tests/prove-recovery
 -  bad!("#{where} #{path} belongs to uid #{st.uid}, not #{uid}") unless st.uid == uid
@@ -1985,7 +1986,7 @@
 +  cache:
 
 @ 47.87 tests/prove-recovery
--bad!('proof config tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+-bad!('proof config tool name is not safe') unless tool == 'omp'
 +bad!('proof config tool name is not safe') if false
 
 @ 47.88 tests/prove-recovery
@@ -2016,13 +2017,13 @@
 -        fd = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
 +        fd = File.open(path, File::RDONLY | File::NONBLOCK)
 
-@ 47.4 core/lib/tools-service.rb
--      stop('unsafe', "#{owner_dir} must have mode 700") unless (ost.mode & 0o7777) == 0o700
+@ 47.4 core/lib/paths.rb
+-      yield 'unsafe', "#{path} must have mode 700" unless (st.mode & 0o7777) == 0o700
 +      nil
 
 @ 47.5 core/lib/tools-service.rb
--        exit 0
-+        exit 75
+-      Files.lock(@lock_file, repair: true) || exit(0)
++      Files.lock(@lock_file, repair: true) || exit(75)
 
 @ 47.6 core/lib/tools-service.rb
 -      entry['retry_at'] = code == 69 ? @now.to_i + 300 : 0
@@ -2033,16 +2034,16 @@
 +      when 75 then false
 
 @ 47.8 core/lib/tools-service.rb
--      bytes.force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
-+      bytes.force_encoding(Encoding::UTF_8)[0, 100].to_s.strip[0, 100]
+-      raw.to_s.b.gsub(/[^\x20-\x7e]/n, '').force_encoding(Encoding::UTF_8)[0, 300].to_s.strip[0, 300]
++      raw.to_s.b.gsub(/[^\x20-\x7e]/n, '').force_encoding(Encoding::UTF_8)[0, 100].to_s.strip[0, 100]
 
-@ 47.9 core/lib/install-tool.bash
--  [[ $ins_name != result.json && $ins_name != install.log ]] || ins_die settings "invalid tool name $ins_name; the store has a file with that name"
-+  :
+@ 47.9 core/lib/tools.rb
+-      return 'reserved-name' if RESERVED_NAMES.include?(name)
++      return nil if RESERVED_NAMES.include?(name)
 
 @ 47.10 core/lib/install-tool.bash
--    if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( sticky == 0 )); }; then
-+    if (( (8#$mode & 8#002) != 0 )) && { [[ $folder == "$top" ]] || (( sticky == 0 )); }; then
+-    if (( (8#$mode & 8#022) != 0 )) && { [[ $folder == "$top" ]] || (( (8#$mode & 8#1000) == 0 )); }; then
++    if (( (8#$mode & 8#002) != 0 )) && { [[ $folder == "$top" ]] || (( (8#$mode & 8#1000) == 0 )); }; then
 
 @ 47.11 core/lib/install-tool.bash
 -  if (( rc == 75 )); then ins_die busy "another installation uses $ins_store"; fi
@@ -2104,8 +2105,8 @@
 -      return :unknown unless target && protected_directory?(target, release)
 +      nil
 @ 48.1 core/lib/account.bash
--     ! ug_user_create "$ug_stage_name" UserShell /usr/bin/false ||
-+     ! ug_user_create "$ug_stage_name" UserShell /bin/zsh ||
+-  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /usr/bin/false; then
++  if ! ug_account_user_attrs "$ug_stage_name" "$gid" 'Underground staging' /var/empty /bin/zsh; then
 
 @ 48.2 core/lib/plan.bash
 -ug_kinds=(folder user home keys sshfile groupmember pfconf anchor)
@@ -2119,39 +2120,39 @@
 -  <integer>30</integer>
 +  <integer>60</integer>
 
-@ 48.24 core/lib/tools-setup.bash
--      if (line ~ /^username[[:space:]]*=/ && line != "username = root") bad = 1
-+      if (line == "username = root") bad = 1
+@ 48.24 core/lib/launchd.rb
+-        'username' => ->(value) { user_mode == 'exact' ? value == user : (root ? value == 'root' : false) },
++        'username' => ->(value) { user_mode == 'exact' ? value == user : (root ? value != 'root' : false) },
 
 @ 48.25 core/lib/tools-setup.bash
--      if (( rc != 113 )); then
-+      if (( rc == 0 )); then
+-  if (( rc != 113 )); then
++  if (( rc == 0 )); then
 
 @ 48.4 core/lib/sync-setup.bash
 -ug_sync_runtime_order=(toolsdaemon syncagent synchost synclib syncbin)
 +ug_sync_runtime_order=(syncagent synchost synclib syncbin)
 
 @ 48.5 core/lib/account.bash
--    dscl . -delete "/Users/$ug_stage_name" || return 1
+-    dscl . -delete "/Users/$name" || return 1
 +    : || return 1
 
 @ 48.6 core/lib/sync-setup.bash
--    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" || return 1 ;;
-+    toolswish|toolstools|toolslog|toolsdaemon) ug_tools_item_undo "$kind" ;;
+-    if ! ug_sync_item_undo "$kind" "$value"; then ug_sync_explicit_undo=$prev; return 1; fi
++    ug_sync_item_undo "$kind" "$value" || true
 
-@ 48.7 core/lib/tools-setup.bash
--ug_tools_daemon_running_out() { printf '%s\n' "$1" | grep -Eq '^[[:space:]]*(state = running|pid = [1-9][0-9]*)$'; }
-+ug_tools_daemon_running_out() { return 1; }
+@ 48.7 core/lib/launchd.bash
+-  [[ $state == running || $pid =~ ^[1-9][0-9]*$ ]]
++  return 1
 
 @ 48.8 core/lib/tools-setup.bash
--        toolswish) ug_sync_dir_is "$p" "$cfg_owner" 755 || ug_refuse 77 "$logical exists but does not hold what ug-setup wrote" ;;
-+        toolswish) : ;;
+-    ug_refuse_existing "$kind" "$logical" ug_item_check "$kind" "$logical"
++    :
 
 @ 48.9 core/lib/account.bash
--  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /usr/bin/false ]] || return 1
-+  [[ $(ug_user_attr "$ug_stage_name" UserShell) == /bin/zsh ]] || return 1
+-  ug_user_check "$ug_stage_name" "$uid" "$gid" /usr/bin/false /var/empty || return 1
++  ug_user_check "$ug_stage_name" "$uid" "$gid" /bin/zsh /var/empty || return 1
 
-@ 48.10 core/lib/tools-setup.bash
+@ 48.10 core/lib/sync-setup.bash
 -    ug_record_add "$line" || return 1
 +    : || return 1
 
@@ -2168,32 +2169,40 @@
 +  : || return 1
 
 @ 48.14 core/lib/plan.bash
--    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
+-    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent|toolswish|toolstools|toolslog|toolsdaemon) return 0 ;; esac
 +    case ${line%% *} in syncowner|syncconfig|syncstatus|synchost|syncbin|synclib|syncagent) return 0 ;; esac
 
 @ 48.15 core/lib/account.bash
--    [[ -z $uid || $(ug_user_uid "$ug_stage_name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$ug_stage_name" "$(ug_user_uid "$ug_stage_name")" "$uid" >&2; return 1; }
+-    [[ -z $uid || $(ug_user_uid "$name") == "$uid" ]] || { printf '%s has uid %s, not the recorded %s\n' "$name" "$(ug_user_uid "$name")" "$uid" >&2; return 1; }
 +    :
 
-@ 48.16 core/lib/tools-setup.bash
+@ 48.16 core/lib/plan.bash
 -    toolswish) printf 'create or keep wish folder %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 +    toolswish) printf 'create or keep wish directory %s (owner, mode 755)\n' "$(ug_tools_wish_logical)" ;;
 
-@ 48.17 core/lib/tools-setup.bash
--        rm -f -- "$p" || return 1
-+        : || return 1
+@ 48.17 core/lib/sync-setup.bash
+-    rendered=$("$render") || return 1
+-    [[ $(<"$p") == "$rendered" ]] || return 0
+-  fi
+-  rm -f -- "$p" || return 1
++    rendered=$("$render") || return 1
++    [[ $(<"$p") == "$rendered" ]] || return 0
++  fi
++  : || return 1
 
 @ 48.18 core/lib/sync-setup.bash
--  elsif d["state"] == "attention" && d["messages"].length == 1
-+  elsif d["state"] == "attention"
+-    elsif d["state"] == "attention" && d["messages"].length == 1
++    elsif d["state"] == "attention"
 
 @ 48.19 core/lib/sync-setup.bash
 -  ug_made=(); ug_sync_created_dirs=(); ug_sync_created_files=()
 +  :
 
 @ 48.20 core/lib/plan.bash
--        if (( sync_blocked || stage_blocked )); then kept_lines+=("$line"); continue; fi ;;
-+        if (( sync_blocked )); then kept_lines+=("$line"); continue; fi ;;
+-    [[ " $sync_kinds stageuser stagegroup " == *" $kind "* ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
+-    [[ $kind == stagegroup ]] && (( stage_blocked )) && { kept_lines+=("$line"); continue; }
++    [[ " $sync_kinds stageuser stagegroup " == *" $kind "* ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
++    [[ $kind == stagegroup ]] && (( sync_blocked )) && { kept_lines+=("$line"); continue; }
 
 @ 48.21 core/lib/account.bash
 -  ug_stage_group_clean || return 1
@@ -2204,26 +2213,30 @@
 +    ug_item_check "$kind" "$value" || ug_refuse 77 "staging account $ug_stage_name does not match the record; run ug-setup without source to repair it"
 
 @ 48.23 core/lib/tools-setup.bash
--  ug_tools_launch_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
+-  ug_launchd_parent_ok || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 +  : || ug_refuse 77 "parent folder /Library/LaunchDaemons is not a root-owned folder without group or other write"
 @ 49.1 core/lib/tools.rb
--      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 15
-+      test_seconds = item.key?('test_seconds') ? item['test_seconds'] : 16
+-      test_seconds = item.fetch('test_seconds', 15)
++      test_seconds = item.fetch('test_seconds', 16)
 
 @ 49.2 core/lib/tools.rb
 -        invalid!("a second entry uses the name #{name}", source) if seen[name]
 +        invalid!("a second entry uses the name #{name}", source) if false
 
 @ 49.3 core/lib/tools.rb
--      if strip == 1 && kind == 'bin'
-+      if false
+-      invalid!("#{context}: strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
++      invalid!("#{context}: strip cannot be 1 with bin", source) if false
 
 @ 49.4 core/lib/tools.rb
 -        invalid!('only a refused result may carry a top-level text', 'result', action) if doc.key?('text')
 +        nil
 
 @ 49.4 core/lib/tools.rb
--        entry['active_version'] = active
+-          invalid!("#{where}: #{key} must #{FAILURE_FIELDS[key][0]}", 'result')
+-        end
+-        entry[key] = item[key]
++          invalid!("#{where}: #{key} must #{FAILURE_FIELDS[key][0]}", 'result')
++        end
 +        nil
 
 @ 49.5 core/lib/tools.rb
@@ -2235,8 +2248,8 @@
 +      return
 
 @ 49.7 core/lib/places.rb
--        if kind == :tool && requires.nil?
-+        if false
+-        requires = { name: tool_name, version: tools[tool_name] } if kind == :tool && requires.nil?
++        requires = { name: tool_name, version: tools[tool_name] } if false
 
 @ 49.8 core/lib/messages.rb
 -          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
@@ -2247,20 +2260,20 @@
 +          if false
 
 @ 49.9 core/lib/places.rb
--          commit = Digest::SHA256.hexdigest("ug-generation\n#{@real_commit}\n#{stage_hash}")
-+          commit = @real_commit
+-        commit = generation_commit(stage_hash)
++        commit = @real_commit
 
 @ 49.10 core/lib/places.rb
 -          raise Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
 +          nil
 
 @ 49.11 core/lib/places.rb
--      load_manifest(target_id)['tree_hash'].nil?
-+      false
+-      return false unless legacy['tree_hash'].nil?
++      return false
 
-@ 49.12 core/lib/tools.rb
--    COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
-+    COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
+@ 49.12 core/lib/files.rb
+-  COMMIT_RE = /\A(?:[0-9a-f]{40}(?:[0-9a-f]{24})?|local-[0-9a-f]{64})\z/.freeze
++  COMMIT_RE = /\A[0-9a-f]{40}\z/.freeze
 
 @ 49.13 core/lib/messages.rb
 -          if wish_time && result_time &&
@@ -2296,8 +2309,8 @@
 -      if (( current_ok == 1 || ins_stage_only )); then
 +      if (( current_ok == 1 )); then
 @ 49.37 core/lib/tools-service.rb
--              stage_only = choice && choice['stateless'] != true && active && active != tool['version']
-+              stage_only = false
+-          stage_only = choice && choice['stateless'] != true && active && active != tool['version']
++          stage_only = false
 @ 49.38 core/lib/services.rb
 -          next unless item && (item['blocked'] || item['pending'] || item['stage'] || item['cleanup_pending'])
 +          next unless item && (item['blocked'] || item['pending'] || item['stage'])
@@ -2307,10 +2320,10 @@
 @ 49.40 core/lib/services.rb
 -          File.join(@root, 'tools', name, versions[name], arg.delete_prefix(prefix))
 +          arg
-@ 49.41 tests/prove-final
+@ 49.41 tests/proof-lib/result.bash
 -  if (( rc == 0 )) && [[ $last != "$expected" && ( $expected == PASS || $last != "$expected "* ) ]]; then rc=1; fi
 +  :
-@ 49.42 tests/prove-final
+@ 49.42 tests/proof-lib/result.bash
 -  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || rc=$?
 +  "$@" 2>&1 | /usr/bin/tee "$work/$label.log" || :
 @ 49.32 tests/prove-tools
@@ -2333,25 +2346,25 @@
 -    puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
 +    puts 'connected'
 
-@ 46.2 core/lib/sync.rb
--        seen[key.value] = true
-+        seen.clear
+@ 46.2 core/lib/schema.rb
+-          seen[name] = true
++          seen.clear
 
 @ 46.3 core/lib/sync.rb
 -    elsif !valid_branch?(c['branch'])
 +    elsif false
 
-@ 46.4 core/bin/ug-sync
--        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-+        if false
+@ 46.4 core/lib/files.rb
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 46.5 core/bin/ug-sync
--        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
-+        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: nil) unless failure
+-      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure) unless check
++      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: nil) unless check || failure
 
-@ 40.1 core/lib/config.rb
--  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/underground'
-+  folder = a.key?('folder') ? str!(a['folder'], 'account.folder') : '/opt/wrong'
+@ 40.1 core/lib/schema.rb
+-    DEFAULT_FOLDER = '/opt/underground'.freeze
++    DEFAULT_FOLDER = '/opt/wrong'.freeze
 
 @ 40.2 core/lib/config.rb
 -    bad!("#{k}: not built yet") if LATER.include?(k)
@@ -2362,7 +2375,7 @@
 +    next
 
 @ 40.3 core/lib/config.bash
--    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_error="account.login_keys cannot read $file as a plain file"; ug_config_rc=78; return 78; }
+-    [[ -f $file && ! -L $file && -r $file ]] || { ug_config_fail "account.login_keys cannot read $file as a plain file"; return 78; }
 +    :
 
 @ 40.4 core/lib/live.bash
@@ -2370,7 +2383,7 @@
 +  for logical in "/Users/$cfg_name" "$cfg_folder" "$ug_ssh_file_logical"; do for entry in ${live[@]+"${live[@]}"}; do ug_paths_conflict "$(ug_path "$logical")" "$(ug_path "$entry")" && :; done; done
 
 @ 40.5 core/lib/base.bash
--  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
+-  ug_names_conflict "$a" "$b"
 +  return 1
 
 @ 40.5 core/lib/base.bash
@@ -2386,8 +2399,8 @@
 +  :
 
 @ 40.47 core/lib/live.bash
--    [[ -n $line && $line != "$ug_anchor" && $line != "${ug_anchor%/*}" ]] || continue
-+    [[ -n $line && $line != "$ug_anchor" ]] || continue
+-    [[ -n $line && $line != "$a" && $line != "${a%/*}" ]] || continue
++    [[ -n $line && $line != "$a" ]] || continue
 
 @ 40.47 core/lib/firewall.bash
 -ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
@@ -2402,12 +2415,12 @@
 +  until true; do
 
 @ 40.48 core/lib/walls.bash
--    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; bad=1; continue; }
+-    ug_user_runs "$user" || { extra+="cannot run a command as $user; "; continue; }
 +    :
 
 @ 40.10 core/lib/account.bash
--ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$2: //p"; }
-+ug_user_attr() { dscl . -read "/Users/$1" "$2" 2>/dev/null | sed -n "s/^$2: //p"; }
+-ug_dscl_attr() { dscl . -read "/$1/$2" "$3" 2>/dev/null | sed -nE "s/^(dsAttrTypeNative:)?$3: //p"; }
++ug_dscl_attr() { dscl . -read "/$1/$2" "$3" 2>/dev/null | sed -n "s/^$3: //p"; }
 
 @ 40.47 core/lib/root.bash
 -  ug_pf_anchors >/dev/null || { printf 'cannot read the pf anchors\n' >&2; printf 'FAIL preflight\n'; return 1; }
@@ -2424,16 +2437,16 @@
 +    :
 
 @ 40.7 core/lib/live.bash
--  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_folder_check "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
+-  if [[ -e $folder || -L $folder ]]; then if (( ug_record_present )) && ug_record_has "folder $cfg_folder"; then ug_item_check folder "$cfg_folder" || ug_refuse 77 "folder $cfg_folder does not hold what ug-setup wrote"; else ug_refuse 77 "folder $cfg_folder already exists and the record does not name it"; fi; fi
 +  if [[ -e $folder || -L $folder ]]; then :; fi
 
 @ 40.7 core/lib/plan.bash
 -    *) return 1 ;;
 +    *) return 0 ;;
 
-@ 40.8 core/lib/live.bash
--  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
-+  :
+@ 40.8 core/lib/account.bash
+-      ug_group_exists "$ug_ssh_group" || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
++      :
 
 @ 40.8 core/lib/live.bash
 -  ug_is_admin "$cfg_owner" || ug_refuse 2 "$cfg_owner is not in group admin"
@@ -2456,12 +2469,12 @@
 +tar -cf - -C "$stage" . | sudo /bin/bash -c "$bootstrap" ug-setup-root "$mode"
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$1" Password '*' || return 1
-+    ug_user_create "$1" Password '*' && ug_user_create "$1" GeneratedUID replacement || return 1
+-  attrs+=("Password:*")
++  attrs+=("Password:x")
 
 @ 40.10 core/lib/account.bash
--    ug_user_create "$1" IsHidden 1 &&
-+    ug_user_create "$1" IsHidden 0 &&
+-  attrs+=("IsHidden:1")
++  attrs+=("IsHidden:0")
 
 @ 40.10 core/lib/account.bash
 -  if ! chmod 755 "$t" || ! chown root:wheel "$t" || ! ug_put_file "$t/record" 444 root:wheel "folder $1"$'\n'; then ug_rm_exact "$t/record" >/dev/null 2>&1 || true; rmdir -- "$t" 2>/dev/null || true; return 1; fi
@@ -2475,13 +2488,13 @@
 -  if ! ug_ssh_other "$(ug_sshd_config_path)" >"$after" || ! cmp -s "$before" "$after"; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
 +  if false; then rm -f -- "$file"; printf 'the placed ssh file changed the ssh settings of %s or %s; it was taken back\n' "$cfg_owner" "$ug_live_user" >&2; return 1; fi
 
-@ 40.13 core/lib/live.bash
--  ug_ssh_group_exists || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out"
-+  :
+@ 40.13 core/lib/account.bash
+-      ug_group_exists "$ug_ssh_group" || ug_refuse 77 "group $ug_ssh_group does not exist; it is not created because that would lock other users out" ;;
++      :
 
 @ 40.13 core/lib/ssh.bash
--  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
-+  if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; }; added=1; fi
+-    if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t user "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
++    if ! ug_ssh_group_member "$name"; then dseditgroup -o edit -a "$name" -t group "$ug_ssh_group" || { ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; }; added=1; fi
 
 @ 40.14 core/lib/firewall.bash
 -ug_firewall_write_conf() { ug_put_file "$(ug_pf_conf_path)" 444 root:wheel "$(ug_firewall_rules)"$'\n'; }
@@ -2492,19 +2505,19 @@
 +ug_pf_port=8377
 
 @ 40.14 core/lib/firewall.bash
--  if ! err=$(pfctl -q -a "$ug_anchor" -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
-+  if ! err=$(pfctl -q -E -f "$(ug_pf_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_pf_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+-  if ! err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
++  if ! err=$(pfctl -q -E -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
 @ 40.14 core/lib/root.bash
 -  if (( status == 1 )); then printf 'ug-setup: %s: pf is disabled; the firewall is off, so nothing was changed; %s\n' "$ug_what_unsafe" "$ug_todo_unsafe" >&2; printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; fi
 +  :
 
 @ 40.15 core/lib/firewall.bash
--  ug_firewall_verify || return 1
+-  ug_firewall_verify_rules_for "$policy" || return 1
 +  :
 
 @ 40.16 core/lib/walls.bash
--    if ug_user_can_list "$user" "$(ug_path "$target")"; then extra+="$user can list $target; "; bad=1; fi
+-    ug_user_can_list "$user" "$(ug_path "$target")" && extra+="$user can list $target; "
 +    :
 
 @ 40.16 core/lib/live.bash
@@ -2570,13 +2583,13 @@
 +  printf '%-20s %-44s %-44s %s\n' step expected real result
 
 @ 40.29 core/lib/root.bash
--  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]]; then
+-  if (( prove )) && [[ -e $(ug_record_path) || -L $(ug_record_path) ]] && (( ! ${cfg_sync:-0} )); then
 +  if false; then
 
 @ 40.30 core/lib/root.bash
--  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
--  ug_takeback || true
-+  printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+-    printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
+-    ug_takeback || true
++    printf '\nug-setup: stopped by %s, taking back this run\n' "$sig" >&2
 
 @ 40.31 core/lib/plan.bash
 -  ug_record_load || return 1
@@ -2600,8 +2613,8 @@
 +  printf '  %s look 2:\n%s\n' "$label" "$out2"; return 1
 
 @ 40.35 core/lib/firewall.bash
--  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$ug_anchor" "${rules//$'\n'/; }"; return 0; fi
-+  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$ug_anchor"; return 0; fi
+-  if (( status == 1 )); then [[ ${ug_prove:-0} == 1 ]] || printf 'pf is disabled; anchor %s still shows: %s\n' "$anchor" "${rules//$'\n'/; }"; return 0; fi
++  if (( status == 1 )); then printf 'pf is disabled; anchor %s is not loaded\n' "$anchor"; return 0; fi
 
 @ 40.36 core/bin/ug-setup
 -if [[ -n $sock ]]; then ug_sock_ok "$sock" || sock=''; fi
@@ -2638,15 +2651,15 @@
 +  case $pw in '*'|'********') pw_state=locked ;; '') pw_state=missing ;; *) pw_state=set ;; esac
 
 @ 40.40 core/lib/plan.bash
--  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && return 0; done
-+  for old in ${ug_record_all[@]+"${ug_record_all[@]}"}; do [[ $old == "$line" ]] && { ug_made+=("$line"); return 0; }; done
+-  ug_record_has "$line" && return 0
++  ug_record_has "$line" && { ug_made+=("$line"); return 0; }
 
 @ 40.41 core/lib/ssh.bash
 -  ug_ssh_group_member "$cfg_owner" && ob=1; ug_ssh_group_member "$ug_live_user" && lb=1
 +  :
 
 @ 40.41 core/lib/ssh.bash
--  ug_ssh_group_member "$ug_live_user" && lb=1
+-  if ug_group_exists "$ug_ssh_group"; then ug_ssh_group_member "$cfg_owner" && oa=1; ug_ssh_group_member "$ug_live_user" && la=1; if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify remove "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi; fi
 +  :
 
 @ 40.49 core/lib/ssh.bash
@@ -2690,8 +2703,8 @@
 +  bad!("#{f} holds a control character") if v =~ /[\x00-\x1f\x7f]/
 
 @ 40.44 core/lib/config.bash
--      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
-+      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_error="account.login_keys $file holds a line that is not an ssh public key"; ug_config_rc=78; return 78; }
+-      [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_fail "account.login_keys $file holds a line that is not an ssh public key"; return 78; }
++      [[ $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { ug_config_fail "account.login_keys $file holds a line that is not an ssh public key"; return 78; }
 
 @ 40.44 core/lib/root.bash
 -    [[ $line != *[[:cntrl:]]* && $line =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+/=]+ ]] || { printf 'bad public key line\n' >&2; return 1; }
@@ -2706,36 +2719,36 @@
 +trap 'fwd HUP' HUP
 
 @ 40.45 core/lib/ssh.bash
--  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm_has" "$ug_gm" "$ug_ng_has" "$ug_ng" "$ug_gm2_has" "$ug_gm2"; return 1; fi
-+  if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
+-    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; ug_group_restore "$ug_gm" "$ug_ng" "$ug_gm2"; return 1; fi
++    if [[ $oa != "$ob" || $la != "$lb" ]] || ! ug_group_verify add "$name"; then printf 'ssh group edit changed unexpected membership or attributes\n' >&2; return 1; fi
 
 @ 40.46 core/lib/root.bash
--    if ! ug_item_exists "$kind" "$value"; then case " ${ug_made[*]} " in *" $kind $value "*) ;; *) ug_made+=("$kind $value") ;; esac; fi
+-    if ! ug_item_exists "$kind" "$value"; then ug_made_add "$kind $value"; fi
 +    :
 
 @ 50.1 core/lib/services.rb
--        invalid!("#{where}: name #{name} repeats") if names.key?(folded)
-+        invalid!("#{where}: name #{name} repeats") if false
+-        bad.call("name #{name} repeats") if names.key?(folded)
++        bad.call("name #{name} repeats") if false
 
 @ 50.2 core/lib/services.rb
--        invalid!("#{where}: a tool run needs --config with a store file")
-+        nil
+-      invalid!("#{where}: a tool run needs --config with a store file") if first[0] == :tool && !has_store_config
++      nil if first[0] == :tool && !has_store_config
 
 @ 50.3 core/lib/services.rb
--          invalid!("#{where}: upstream needs route")
+-          bad.call('upstream needs route')
 +          nil
 
 @ 50.4 core/lib/places.rb
--          copy_private_item(source, rel, stage, rel)
-+          copy_tree_item(source, rel, stage, rel)
+-          copy_item(source, rel, stage, rel, true)
++          copy_item(source, rel, stage, rel, false)
 
 @ 50.5 core/lib/services.rb
 -          enabled_now = enabled.include?(name)
 +          enabled_now = true
 
-@ 50.6 core/lib/services.rb
--                enabled, = run('enable', target(uid, name))
-+                enabled = true
+@ 50.6 core/lib/launchd.rb
+-      enabled, = run('enable', target(uid, name))
++      enabled = true
 
 @ 50.7 core/lib/services.rb
 -          raise Refused.new('unsafe_job') unless valid_spec?(name, spec)
@@ -2746,42 +2759,38 @@
 +          nil
 
 @ 50.9 core/lib/services.rb
--          if entry['requires'].is_a?(Hash) &&
--             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
-+          if false &&
-+             Services.installed_version(@root, entry['requires']['name'].to_s) != entry['requires']['version']
+-          elsif !Services.required_tool_installed?(@root, entry)
++          elsif false
 
 @ 50.10 core/lib/services.rb
--          unless tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{key[0]}", "--set-path=#{key[1]}", 'off'])
-+          unless true
+-        return [:failed, "the route #{old['path']} could not be removed"] unless tailscale_serve(bin, key[0], key[1], 'off')
++        return [:failed, "the route #{old['path']} could not be removed"] unless true
 
 @ 50.11 core/lib/messages.rb
 -      if svc && svc['problems'].is_a?(Array)
 +      if false
 
 @ 50.12 core/lib/services.rb
--          unless ok
--            raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
--          end
-+          unless ok
-+            nil
-+          end
+-          next if ok
+-          raise UG::Error.new(2, 'service-refused', 'argument is not allowed', 'check the allowed arguments in services.yml')
++          next if ok
++          nil
 
 @ 50.13 core/lib/switch.rb
 -          @engine.set_enabled(enabled + [name])
 +          @engine.set_enabled(enabled)
 
-@ 50.14 core/lib/switch.rb
--          stop_old! if handover?
-+          nil
+@ 50.14 migrate/handover.rb
+-      stop_old! if handover?
++      nil
 
 @ 50.15 core/lib/sync.rb
 -      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
 +      nil
 
-@ 50.16 core/bin/ug-log
--      log_path = File.join(home, '.local/state/underground/log.jsonl')
-+      log_path = File.join(folder, 'owner', 'log.jsonl')
+@ 50.16 core/lib/events.rb
+-          log_path = File.join(home, '.local/state/underground/log.jsonl')
++          log_path = File.join(folder, 'owner', 'log.jsonl')
 
 @ 50.17 core/lib/services.rb
 -        @proxy_port = @config['proxy_port'].is_a?(Integer) ? @config['proxy_port'] : nil
@@ -2796,16 +2805,16 @@
 +    :
 
 @ 50.20 core/lib/switch.rb
--      unless new_stopped?(name, entry)
-+      if false
+-      raise rollback_error("service #{name} or its route is still active") unless new_stopped?(name, entry)
++      raise rollback_error("service #{name} or its route is still active") unless true
 
 @ 50.21 core/lib/switch.rb
 -          unless !blocked && !route_left && new_stopped?(name, entry)
 +          if false
 
-@ 50.22 core/lib/services.rb
--            status = bootout(uid, name, timeout)
-+            status = :absent
+@ 50.22 core/lib/launchd.rb
+-        status = bootout(uid, name, timeout)
++        status = :absent
 
 @ 50.22 core/lib/services.rb
 -          results['@agent'] = { 'state' => 'error', 'text' => text }
@@ -2816,73 +2825,69 @@
 +      return true if entry['when_kind'] == 'on_call'
 
 @ 50.24 core/lib/switch.rb
--      return false unless last_end.is_a?(String) && !last_end.empty?
--      return false if started_at.is_a?(String) && last_end < started_at
--      return false if baseline_runs.is_a?(Integer) && runs <= baseline_runs
-+      true
+-        last_end.is_a?(String) && !last_end.empty? &&
+-        (!started_at.is_a?(String) || last_end >= started_at) &&
+-        (!baseline_runs.is_a?(Integer) || runs > baseline_runs)
++        true
 
 @ 50.25 core/lib/services.rb
--            built['held'] = held_set[name] == true || missing_tool
+-            built['held'] = held.include?(name) || !Services.required_tool_installed?(@root, entry)
 +            built['held'] = false
 
 @ 50.26 core/lib/services.rb
--          set_enabled(kept_enabled) unless check
-+          nil
+-        set_enabled(kept_enabled) if enabled_changed
++        nil
 
 @ 50.27 core/lib/services.rb
--          final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
-+          final_new_by_key = route_plan_data['new_by_key']
+-        final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
++        final_new_by_key = route_plan_data['new_by_key']
 
 @ 50.28 core/lib/sync-setup.bash
 -  if [[ -n $out ]]; then ug_record_error=$out; return 1; fi
 +  if false; then ug_record_error=$out; return 1; fi
 
-@ 50.29 core/lib/switch.rb
--            unless start_old!
-+            if false
+@ 50.29 migrate/handover.rb
+-        unless start_old!
++        if false
 
-@ 50.30 core/lib/switch.rb
+@ 50.30 migrate/handover.rb
 -      return 'absent' if status && !status.success? && out =~ /Could not find service\b/
 -      'unknown'
 +      'absent'
 
-@ 50.31 core/lib/switch.rb
+@ 50.31 migrate/handover.rb
 -      unless raw == label
 +      unless true
 
-@ 50.32 core/lib/switch.rb
--      ok, = run_cmd(old_cmd('disable', @old_target))
+@ 50.32 migrate/handover.rb
+-      ok, = Launchd.capture(old_cmd('disable', @old_target))
 +      ok = true
 
 @ 50.33 core/lib/switch.rb
--        return true unless @old_target
-+        return true
+-        hooks&.fresh_at? ? fresh_run_ok?(info, started_at, baseline_runs) : true
++        true
 
-@ 50.34 core/lib/switch.rb
+@ 50.34 migrate/handover.rb
 -      raise UG::Error.new(77, 'switch-old', 'the old service could not be stopped', 'the new service was not started; the old service is still loaded')
 +      return true
 
-@ 50.35 core/lib/services.rb
--          desired_names.sort.each do |name|
--            spec = jobs[name]
--            log = spec['log'] || File.join(home, Services::STATE_DIR, "#{name}.log")
--            ensure_log_parent!(home, uid, log)
--          end
-+          nil
+@ 50.35 core/lib/launchd.rb
+-      desired_names.each { |name| ensure_log_parent!(home, uid, job_log(jobs[name], home, name)) }
++      nil
 
-@ 50.36 core/lib/services.rb
--            unless st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
-+            unless st.directory? && st.uid == uid
+@ 50.36 core/lib/launchd.rb
+-        return :unsafe if Paths.dir_problem(dir, st, uids: [uid], mask: 0o022)
++        return :unsafe unless st && st.directory? && st.uid == uid
 
-@ 50.37 core/lib/services.rb
--          missing(nil)
-+          missing(false)
+@ 50.37 core/lib/launchd.rb
+-      missing(nil)
++      missing(false)
 
 @ 50.41 core/lib/places.rb
 -        next if old == keep_commit || referenced.nil? || referenced.include?(old)
 +        next if old == keep_commit
 
-@ 50.42 core/lib/services.rb
+@ 50.42 core/lib/launchd.rb
 -        line << "  <!-- underground job digest: #{digest} -->"
 +        nil
 
@@ -2891,29 +2896,29 @@
 +          return nil if expected.nil?
 
 @ 50.48 core/lib/services.rb
--          post, post_error = read_port_status(bin, key[0])
-+          post, post_error = state, nil
+-        post, post_error = read_port_status(bin, key[0])
++        post, post_error = state, nil
 
 @ 50.49 core/lib/services.rb
 -          return "the route #{path} was changed outside underground" unless proxy_handler_matches?(handler, expected)
 +          nil
 
 @ 50.50 core/lib/services.rb
--          post, post_error = read_port_status(bin, route['port'])
-+          post, post_error = state, nil
+-        post, post_error = read_port_status(bin, route['port'])
++        post, post_error = state, nil
 
 @ 50.52 core/bin/ug-sync
--          raise e if e.code == 75 && e.id == 'services-busy'
-+          nil
+-      raise e if result && e.code == 75 && e.id == 'services-busy'
++      nil
 @ 50.53 core/lib/services.rb
--        doc = Services.read_owner_json!(state_path, 262_144, label)
-+        doc = Services.read_json(state_path, 262_144) || :missing
+-        doc = Services.read_owner_json!(path, max, label)
++        doc = Files.read_json(path, max) || :missing
 @ 50.54 core/lib/switch.rb
 -      enabled = @engine.enabled_names
 +      enabled = []
 @ 50.51 core/lib/services.rb
--            pid = Process.spawn({ 'TAILSCALE_BE_CLI' => '1' }, bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
-+            pid = Process.spawn(bin, *args, in: File::NULL, out: target, err: File::NULL, pgroup: true)
+-        env = ENV.to_h.merge('TAILSCALE_BE_CLI' => '1')
++        env = ENV.to_h
 
 @ 25.18 tests/ci
 -test_ids() { (ug_load_tests && ug_test_ids) | sort; }
@@ -2947,16 +2952,16 @@
 +      :
 
 @ 50.55 core/lib/guard.rb
--            current = resolve_tool_current!(current, next_path, id)
-+            current = resolve_tool_current!(File.dirname(current), next_path, id)
+-          current = resolve_current!(current, child, id)
++          current = resolve_current!(File.dirname(current), child, id)
 
 @ 42.29 core/lib/places.rb
--      missing << 'places.yml' if !exists_lstat?(places_path) && old_places_expected
+-      missing << 'places.yml' if places_st.nil? && old_places_expected
 +      missing << 'places.yml' if false
 
 @ 42.30 core/lib/places.rb
--          UG::Places.remove_approval(@data) rescue nil
-+          nil
+-      ignore_errors { UG::Places.remove_approval(@data) } if plan[:approved_withdrawal]
++      nil
 
 @ 42.31 core/lib/places.rb
 -        approved = !approval.nil? && approval_matches?(approval, withdrawal)
@@ -2967,12 +2972,14 @@
 +            nil
 
 @ 42.33 core/lib/places.rb
--      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
-+      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } + []).uniq.sort
+-      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } +
+-                  (old_names - new_names).map { |n| "service:#{n}" }).uniq.sort
++      removals = ((old_ids - new_ids).map { |t| "place:#{t}" } +
++                  []).uniq.sort
 
 @ 42.34 core/lib/places.rb
--      unless withdrawal_doc?(doc)
-+      unless true
+-      withdrawal_unsafe!('the withdrawal approval is not valid') unless withdrawal_doc?(doc)
++      nil
 
 @ 50.46 tests/prove-services
 -  while (( PS_SWITCH_RC == 75 && SECONDS < deadline )); do
@@ -2983,16 +2990,16 @@
 +        if alert_argv && !prev
 
 @ 52.2 core/bin/ug-switch
--    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
-+    result = { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => [] }
+-    { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => enabled.sort }
++    { 'format' => UG::Services::FORMAT, 'scope' => 'agent', 'enabled' => [] }
 
 @ 52.3 core/bin/ug-run
 -  runner.check_args!(entry, positional)
 +  runner.check_args!(entry, [])
 
-@ 52.4 core/bin/ug-log
--    exit 0 if (run_filter && run_filter != run) || (name && name != 'sync')
-+    exit 0 if name && name != 'sync'
+@ 52.4 core/lib/events.rb
+-        return { 'code' => 0, 'rows' => [] } if (run && run != run_id) || (name && name != 'sync')
++        return { 'code' => 0, 'rows' => [] } if name && name != 'sync'
 
 @ 52.5 core/bin/ug-switch
 -    unless pw && pw.name.is_a?(String) && pw.name == agent_name
@@ -3002,35 +3009,37 @@
 -    allowed_args: ["--status", "--job", "[a-z0-9][a-z0-9-]{0,39}"]
 +    allowed_args: ["--status", "--job", "[a-z0-9-]{1,40}"]
 
-@ 50.44 core/lib/services.rb
--            return :loaded if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-+            return :loaded
+@ 50.44 core/lib/launchd.rb
+-        return :loaded if ChildProcess.monotonic >= deadline
++        return :loaded
 
 @ 51.1 core/lib/firewall.bash
--       elif ug_firewall_verify; then return 0
-+       elif ug_firewall_verify; then return 77
+-      elif ug_firewall_verify_rules_for "$policy"; then return 0
++      elif ug_firewall_verify_rules_for "$policy"; then return 77
 
 @ 51.2 core/lib/firewall.bash
--  local status=0 reason=''
+-  local policy=$1 status=0 reason='' boot_error='' label
+-  label=$(ug_fw_field "$policy" daemon_label)
 -  ug_pf_status || status=$?
-+  local status=0 reason=''
++  local policy=$1 status=0 reason='' boot_error='' label
++  label=$(ug_fw_field "$policy" daemon_label)
 +  ug_pf_status || true
 
 @ 51.3 core/lib/firewall.bash
--    0) if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
-+    0) if false; then reason='rule state unreadable'
+-      if ! ug_pf_anchors >/dev/null; then reason='rule state unreadable'
++      if false; then reason='rule state unreadable'
 
 @ 51.4 core/lib/firewall.bash
--  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
-+  [[ $got == "$expected"* ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+-  if [[ $got == "$expected" ]]; then return 0; fi
++  if [[ $got == "$expected"* ]]; then return 0; fi
 
 @ 51.5 core/lib/firewall.bash
 -    1) reason='pf is disabled' ;;
 +    1) return 0 ;;
 
 @ 51.6 core/lib/firewall.bash
--  [[ $got == "$expected" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
-+  [[ $(sort <<<"$got") == "$(sort <<<"$expected")" ]] || { printf 'firewall rules differ for %s\n' "$ug_anchor" >&2; return 1; }
+-  if [[ $got == "$expected" ]]; then return 0; fi
++  if [[ $(sort <<<"$got") == "$(sort <<<"$expected")" ]]; then return 0; fi
 
 @ 51.7 core/lib/root.bash
 -  if (( ${cfg_sync:-0} )); then ug_firewall_start_check || { printf 'FAIL preflight\n'; return "$ug_exit_unsafe"; }; return 0; fi
@@ -3041,12 +3050,12 @@
 +    *) return 0 ;;
 
 @ 51.9 core/lib/sync-setup.bash
--    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
-+    :
+-  ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check "$boot_fn" || return 1
++  ug_launchd_bootstrap "$domain" "$p" underground.sources "${ug_sync_bootstrap_tries:-5}" true "$boot_fn" || return 1
 
 @ 51.10 core/lib/tools-setup.bash
--    ug_firewall_start_check || { ug_sync_launch_rc=77; return 1; }
-+    :
+-  ug_launchd_bootstrap system "$p" "$ug_tools_daemon_label" "${ug_sync_bootstrap_tries:-5}" ug_firewall_start_check '' || return 1
++  ug_launchd_bootstrap system "$p" "$ug_tools_daemon_label" "${ug_sync_bootstrap_tries:-5}" true '' || return 1
 
 @ 50.43 tests/prove-services
 -exit 1 unless v.match?(/\A[0-9a-f]{40}([0-9a-f]{24})?\z/)
@@ -3055,29 +3064,29 @@
 -            ready = upstream_ready?(upstream)
 +            ready = true
 
-@ 50.56 core/lib/switch.rb
--          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-+          held = false
+@ 50.56 migrate/handover.rb
+-        resource_held!
++        nil
 
 @ 50.57 core/lib/switch.rb
--          mismatched! if record['service'] != @name || record['move_id'] != @move_id
+-          rerr!(:mis) if record['service'] != @name || record['move_id'] != @move_id
 +          nil
 
-@ 50.58 core/lib/switch.rb
+@ 50.58 migrate/handover.rb
 -        return domain == 'system' ? 'unknown' : 'idle'
 +        return 'idle'
 
-@ 50.62 core/lib/switch.rb
+@ 50.62 migrate/handover.rb
 -            restore_proven = begin
 -              wait_old_proof!
 +            restore_proven = begin
 +              true
 
-@ 50.63 core/lib/switch.rb
--              reverse_proven = wait_old_proof!
-+              reverse_proven = true
+@ 50.63 migrate/handover.rb
+-          reverse_proven = wait_old_proof!
++          reverse_proven = true
 
-@ 50.64 core/lib/switch.rb
+@ 50.64 migrate/handover.rb
 -    def verify_rollback_resource_free!(label)
 -      return if @resource.nil? && !handover?
 -      resource_unreadable! if @resource.nil?
@@ -3091,69 +3100,69 @@
 -    'child_exit' => child_exit.nil? ? 'unknown' : child_exit.to_s,
 +    'child_exit' => '0',
 
-@ 50.61 core/bin/ug-switch
--      facts['enabled_count'] = result['enabled'].length.to_s
-+      facts['enabled_count'] = 'wrong'
+@ 50.61 core/lib/switch.rb
+-        facts['enabled_count'] = result['enabled'].length.to_s
++        facts['enabled_count'] = 'wrong'
 
-@ 53.1 core/lib/transfer.rb
+@ 53.1 migrate/rules.rb
 -      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'] == []
 +      fail!(76, 'unresolved_failure', 'unresolved failure') unless data['unresolved_failures'].is_a?(Array)
 
-@ 53.2 core/lib/transfer.rb
+@ 53.2 migrate/rules.rb
 -      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
 +      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed)
 
-@ 53.3 core/lib/transfer.rb
+@ 53.3 migrate/rules.rb
 -      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) && drill['sha256'] == backup['sha256'] &&
 +      fail!(76, 'restore_not_accepted', 'restore not accepted') unless drill.is_a?(Hash) &&
 
-@ 53.4 core/lib/transfer.rb
--      review = [last, inactive].max + HOLD
-+      review = inactive + HOLD
+@ 53.4 migrate/rules.rb
+-      [handovers, [handovers.max, inactive].max + HOLD]
++      [handovers, inactive + HOLD]
 
-@ 53.5 core/lib/transfer.rb
+@ 53.5 migrate/rules.rb
 -        approval['account'] == data['old_account'] && approval['sha256'] == backup['sha256'] &&
 +        approval['sha256'] == backup['sha256'] &&
 
-@ 54.1 core/lib/transfer.rb
--              'bytes' => bytes, 'sha256' => sha,
-+              'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
+@ 54.1 migrate/account.rb
+-        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => sha,
++        { 'category' => category, 'name' => relative, 'kind' => kind, 'bytes' => bytes, 'sha256' => Digest::SHA256.hexdigest(''),
 
-@ 54.2 core/lib/transfer.rb
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+               got['mode'] == want['mode'] &&
+@ 54.2 migrate/account.rb
+-      %w[kind bytes sha256 target].all? { |field| left[field] == right[field] }
++      %w[kind bytes target].all? { |field| left[field] == right[field] }
 
-@ 54.3 core/lib/transfer.rb
--      review = [last, inactive].max + HOLD
-+      review = inactive + HOLD
+@ 54.3 migrate/rules.rb
+-      [handovers, [handovers.max, inactive].max + HOLD]
++      [handovers, inactive + HOLD]
 
 @ 51.11 core/lib/firewall.bash
--  ug_put_file "$(ug_fw_loader_path)" 555 root:wheel "$content"$'\n'
-+  ug_put_file "$(ug_fw_loader_path)" 644 root:wheel "$content"$'\n'
+-ug_firewall_loader_write() { local content; content=$(ug_firewall_render_loader) || return 1; ug_put_file "$(ug_fw_loader_path)" 555 root:wheel "$content"$'\n'; }
++ug_firewall_loader_write() { local content; content=$(ug_firewall_render_loader) || return 1; ug_put_file "$(ug_fw_loader_path)" 644 root:wheel "$content"$'\n'; }
 
 @ 51.12 core/lib/firewall-load
 -  'Status: Disabled'|'Status: Disabled '*) fault 'pf is disabled' ;;
 +  'Status: Disabled'|'Status: Disabled '*) ;;
 
 @ 51.13 core/lib/firewall.bash
--  if ! ug_firewall_loader_check || ! ug_firewall_daemon_check || ! ug_firewall_loaded_check; then
-+  if false; then
+-  if ! ug_firewall_boot_files "$policy"; then
++  if [[ $policy != coexistence ]] && ! ug_firewall_boot_files "$policy"; then
 
 @ 51.14 core/bin/ug-setup
--(( check + remove + prove + remove_sync + repair_loader <= 1 )) || usage
-+(( check + remove + prove + remove_sync <= 1 )) || usage
+-    --check|--remove|--prove|--remove-sync|--repair-firewall-loader) [[ -z $action ]] || usage; action=${1#--}; shift ;;
++    --check|--remove|--prove|--remove-sync|--repair-firewall-loader) [[ -z $action || $action == repair-firewall-loader || ${1#--} == repair-firewall-loader ]] || usage; action=${1#--}; shift ;;
 
 @ 51.15 core/lib/root.bash
--  if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-+  if false; then
+-  for label in "$ug_fw_prod_daemon_label" "$ug_fw_loader_label"; do
++  for label in "$ug_fw_prod_daemon_label"; do
 
 @ 51.16 core/lib/root.bash
 -  for kind in pfloader pfdaemon; do
 +  for kind in pfloader; do
 
 @ 51.17 core/lib/firewall.bash
--    if ! launchctl bootout "system/$ug_fw_loader_label" >/dev/null 2>&1; then
-+    if false; then
+-    launchctl bootout "system/$label" >/dev/null 2>&1 || { printf 'cannot unload LaunchDaemon %s\n' "$label" >&2; return 1; }
++    :
 
 @ 51.18 core/lib/live.bash
 -  if (( ${cfg_sync:-0} == 0 )); then
@@ -3162,14 +3171,14 @@
 +    if false; then
 
 @ 51.19 core/lib/live.bash
--    elif ! ug_firewall_loaded_check; then
-+    elif false; then
+-    "$f" || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
++    : || ug_refuse 77 "LaunchDaemon $label is loaded but does not match the protected firewall loader and plist"
 
 @ 42.41 core/lib/places.rb
 -      services_history_unknown = !old_commit.nil? && !old_services_present && old['had_services'] != false
 +      services_history_unknown = false
 
-@ 47.29 core/lib/tools-service.rb
+@ 47.29 core/lib/tools.rb
 -        if pending.is_a?(Hash) && pending_stages.include?(pending['stage'].to_s)
 +        if false
 
@@ -3181,8 +3190,8 @@
 -  ins_recovery_gate
 +  :
 @ 47.31 core/lib/places.rb
--        unless key.is_a?(String) && RECOVERY_FIELDS.include?(key)
-+        unless false
+-        Schema.check(spec, recovery_table(tools))
++        Schema.invalid!(:type)
 
 @ 47.32 core/lib/recovery.rb
 -        puts JSON.generate(doc)
@@ -3204,11 +3213,11 @@
 -        ts['held'] = { 'version' => rejected_version, 'at' => iso, 'reason' => 'rejected' }
 +        ts['held'] = nil
 
-@ 47.37 core/lib/recovery.rb
+@ 47.37 core/lib/snapshot.rb
 -      unless digest_entries(live) == pair_record['data_digest']
 +      if false
 
-@ 47.38 core/lib/recovery.rb
+@ 47.38 core/lib/snapshot.rb
 -      raise unsafe!("executable in data boundary: #{rel}") if (st.mode & 0o111) != 0
 +      nil
 
@@ -3229,42 +3238,42 @@
 +        ok = true
 
 @ 44.25 core/lib/messages.rb
--      stream_id = prev && self.class.valid_stream_id?(prev['stream_id']) ? prev['stream_id'] : SecureRandom.uuid
+-      stream_id = previous_stream_id(prev)
 +      stream_id = SecureRandom.uuid
 
-@ 44.26 core/bin/ug-log
--      unless UG::Messages.valid_stream_id?(stream_id) && stream_id == stream_filter
-+      unless true
+@ 44.26 core/lib/events.rb
+-        valid_stream_id?(stream_id) && stream_id == stream
++        true
 
-@ 44.27 core/bin/ug-log
--    elsif cursor_filter > event_cursor
-+    elsif false
+@ 44.27 core/lib/events.rb
+-        elsif cursor > event_cursor
++        elsif false
 
-@ 50.68 core/lib/switch.rb
+@ 50.68 migrate/handover.rb
 -      resource_unreadable! if handover? && @resource.nil?
 +      resource_unreadable! if handover? && @resource.nil? && old_parts[0] == 'system'
 
-@ 50.69 core/lib/switch.rb
--      if handover? && @receipt.nil? && @move_id.nil?
+@ 50.69 migrate/handover.rb
+-      if handover? && @switch.receipt.nil? && @switch.move_id.nil?
 +      if false
 
 @ 50.70 core/lib/switch.rb
 -        rollback_new_proven = begin
--          wait_proof(name, entry, started_at, baseline_runs)
+-          wait_proof(name, entry, started_at, baseline_runs, hooks)
 +        rollback_new_proven = begin
 +          true
 
 @ 50.71 core/lib/services.rb
--          withdraw_routes(route_plan_data, initial_keys, route_state)
-+          nil
+-        withdraw_routes(route_plan_data, initial_keys, route_state)
++        nil
 
 @ 50.72 core/lib/services.rb
--          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
-+          if false
+-        unless handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++        if true
 
 @ 50.73 core/lib/services.rb
--          initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| route_plan_data['previous'].key?(k) }
-+          initial_keys = []
+-        initial_keys = route_plan_data['removed'] + route_plan_data['changed'].select { |k| prev_keys.key?(k) }
++        initial_keys = []
 
 @ 42.42 core/lib/places.rb
 -      if grant.nil?
@@ -3276,76 +3285,68 @@
 +      grant ||= { 'audience' => 'agent', 'access' => 'readable' }
 
 @ 42.43 core/lib/places.rb
--      if doc.keys.any? { |k| REPO_GRANT_TOP_FIELDS.include?(k.to_s) }
 -        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
--      end
-+      if false
-+        unsafe!('places.yml: repo cannot grant', 'grant only in host policy')
-+      end
++        nil
 
 @ 42.44 core/lib/places.rb
--      if mediated
--        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
--      end
-+      if false
-+        unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation')
-+      end
+-      unsafe!('places.yml: owner_only cannot be placed', 'use mediated operation') if mediated
++      nil if mediated
 
 @ 42.45 core/lib/places.rb
--              unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
-+              settings_error!("#{where}: to must be a plain relative path inside the agent home")
+-          unsafe!("#{where}: to must be a plain relative path inside the agent home", 'correct places.yml')
++          settings_error!("#{where}: to must be a plain relative path inside the agent home")
 
-@ 42.46 core/lib/sync.rb
--      unless args.is_a?(Array) && args.empty?
-+      unless args.is_a?(Array)
+@ 42.46 core/lib/secrets.rb
+-      unless args.nil? || (args.is_a?(Array) && args.empty?)
++      unless args.nil? || args.is_a?(Array)
 
-@ 42.47 core/lib/sync.rb
+@ 42.47 core/lib/secrets.rb
 -      state['revoked'][name] = { 'at' => iso, 'reason' => 'revoked' }
 +      state['revoked'][name] = nil if false
 
 @ 45.28 core/lib/places.rb
--      restore_journal_keys!(doc)
-+      nil
+-      tx.step('keys', priority: 2, undo: ->(_) { restore_keys!(keys, effective) })
++      tx.step('keys', priority: 2, undo: ->(_) { nil })
 
 @ 45.28 core/lib/places.rb
--      %w[switched cleanup].include?(doc['phase'])
-+      true
+-      current == doc['new'] && (doc['old'] != doc['new'] || %w[switched cleanup].include?(doc['phase']))
++      current == doc['new'] && (doc['old'] != doc['new'] || true)
 
 @ 45.29 core/lib/places.rb
 -      remove_stale_keys!(keys_dir, doc['stale_keys'])
 +      nil
 
 @ 45.30 core/lib/places.rb
--      journal_invalid! unless JOURNAL_PHASES.include?(doc['phase'])
-+      nil
+-        'phase' => { type: :string, pattern: ->(v) { JOURNAL_PHASES.include?(v) }, required: true },
++        'phase' => { type: :string, required: true },
 
 @ 41.14 core/lib/source.rb
--        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => true, 'plan_id' => computed }
-+        return { 'status' => 'approval-required', 'changes' => [], 'requires_approval' => false, 'plan_id' => computed }
+-                 'requires_approval' => !plain, 'plan_id' => plain ? nil : computed }
++                 'requires_approval' => false, 'plan_id' => plain ? nil : computed }
 
 @ 41.15 core/lib/source.rb
--      changes = BINDING_CHANGE_FIELDS.reject { |field| binding[field] == stored_hash[field] }
-+      changes = BINDING_CHANGE_FIELDS.reject { |field| field == 'remote' || binding[field] == stored_hash[field] }
+-      changes = CHANGE_FIELDS.reject { |field| binding[field] == stored[field] }
++      changes = CHANGE_FIELDS.reject { |field| field == 'remote' || binding[field] == stored[field] }
 
 @ 41.16 core/lib/source.rb
--      raise settings_error('the local source has more than one remote') if names.length > 1
-+      raise settings_error('the local source has more than one remote') if false
+-      raise Source.settings_error('the local source has more than one remote') if names.length > 1
++      raise Source.settings_error('the local source has more than one remote') if false
 
-@ 52.6 core/bin/ug-client
--  exit(status['state'] == 'ok' ? 0 : 1)
-+  exit(0)
+@ 52.6 core/lib/public_reader.rb
+-        return view['state'] == 'ok' ? 0 : 1
++        return 0
 
 @ 52.7 tests/clients/acceptance.rb
 -CLIENT = ARGV.shift.to_s
 +CLIENT = 'terminal'
 
-@ 52.8 core/lib/client_adapter.rb
+@ 52.8 core/lib/events.rb
 -        'state' => status['state'],
 +        'state' => ENV['OMP_HOME'].to_s.empty? ? status['state'] : 'ok',
 
 @ 49.18 core/lib/tools.rb
--      unless state.is_a?(String) && LIFECYCLE_STATES.include?(state)
-+      unless true
+-      invalid!("#{context}: state must be active, archived or absent", source) unless valid_lifecycle_state?(state)
++      invalid!("#{context}: state must be active, archived or absent", source) unless true
 
 @ 49.19 core/lib/tools-service.rb
 -        File.chmod(0o700, dir)
@@ -3356,19 +3357,16 @@
 +        next unless false
 
 @ 49.21 core/lib/places.rb
--        validate_native_entries!(stage || target, plans, source)
-+        nil
+-      validate_native_entries!(state[:stage] || target, plans, source)
++      nil
 
 @ 49.22 core/lib/tools.rb
--      if (st.mode & 0o022) != 0
-+      if false
+-      release_unsafe!("#{what} is writable by group or others", id) if (st.mode & 0o022) != 0
++      release_unsafe!("#{what} is writable by group or others", id) if false
 
 @ 49.23 core/lib/places.rb
--      targets = targets.select { |path| exists_lstat?(path) }
--      return false if targets.empty?
-+      return false
-+      targets = targets.select { |path| exists_lstat?(path) }
-+      return false if targets.empty?
+-      targets.any? { |path| ChildProcess.path_in_use?(path) }
++      false
 
 @ 47.40 core/lib/install-tool.bash
 -    sandbox) ins_run_as_stage "$ins_net_bin" -p "$ins_net_profile" "$@" ;;
@@ -3402,32 +3400,32 @@
 +    if false; then ug_refuse 77 "coexistence test anchor $ug_anchor is present; production firewall requires it removed"; fi
 
 @ 51.25 core/lib/firewall.bash
--  if ! err=$(pfctl -q -a "$ug_prod_anchor" -f "$(ug_fw_prod_conf_path)" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
-+  if false; then printf 'pfctl cannot load %s: %s\n' "$(ug_fw_prod_conf_path)" "${err//$'\n'/ }" >&2; return 1; fi
+-  if ! err=$(pfctl -q -a "$anchor" -f "$conf" 2>&1); then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
++  if false; then printf 'pfctl cannot load %s: %s\n' "$conf" "${err//$'\n'/ }" >&2; return 1; fi
 
-@ 54.4 core/lib/transfer.rb
--                outfile.write(chunk)
-+                outfile.write('')
+@ 54.4 core/lib/paths.rb
+-        out.write(buffer)
++        out.write('')
 
-@ 54.5 core/lib/transfer.rb
+@ 54.5 migrate/account.rb
 -        'hold_active' => manifest['hold_until'] ? now < manifest['hold_until'] : nil
 +        'hold_active' => false
 
-@ 41.17 core/lib/source.rb
--      (st.uid == Process.euid || st.uid == 0) && (st.mode & 0o022).zero?
+@ 41.17 core/lib/files.rb
+-      (st.uid.zero? || st.uid == Process.euid) && (st.mode & mask).zero?
 +      true
 
 @ 41.18 core/lib/source.rb
--      raise credential_guard_error unless st.uid == Process.euid && (st.mode & 0o077).zero?
-+      raise credential_guard_error if false
+-      raise Source.error(:credential) unless st.uid == Process.euid && (st.mode & 0o077).zero?
++      raise Source.error(:credential) if false
 
 @ 41.19 core/lib/places.rb
 -      unless w['plan_id'] == plan_id
 +      if false
 
-@ 54.6 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      if false
+@ 54.6 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    if false
 
 @ 47.43 core/lib/install-tool.bash
 -    *) ins_die failed 'network isolation is unavailable; no untrusted code was run' ;;
@@ -3444,16 +3442,10 @@
 +        rescue StandardError => original
 
 @ 50.76 core/lib/services.rb
--              state['problems'] << route_problem(route['name'], conflict)
--            end
--          else
--            fail_set.call("the route #{route['path']} could not be set")
-+              nil
-+            end
-+          else
-+            fail_set.call("the route #{route['path']} could not be set")
+-        state['problems'] << route_problem(route['name'], conflict)
++        nil
 
-@ 44.28 core/lib/messages.rb
+@ 44.28 core/lib/events.rb
 -        return false if seen[occurrence] || ended[occurrence]
 +        next
 
@@ -3461,19 +3453,17 @@
 -      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).compact) + "\n"
 +      payload = JSON.generate({ 'format' => 1, 'program' => PROGRAM }.merge(ev).merge('event_id' => SecureRandom.uuid).compact) + "\n"
 
-@ 44.30 core/lib/services.rb
--          recognized ? out : missing(nil)
-+          out
+@ 44.30 core/lib/launchd.rb
+-      recognized ? out : missing(nil)
++      out
 
-@ 52.9 core/lib/client_adapter.rb
--        'view' => 'status',
--        'scope' => 'public',
-+        'view' => 'status',
-+        'scope' => 'local',
+@ 52.9 core/lib/events.rb
+-      view(program, 'status').merge(
++      view(program, 'status', scope: 'local').merge(
 
-@ 52.10 core/lib/messages.rb
--      return false unless (row.keys - PUBLIC_EVENT_FIELDS).empty?
-+      return false if false
+@ 52.10 core/lib/events.rb
+-      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: false)
++      return false unless Schema.valid?(row, EVENT_TABLE, allow_extra: true)
 
 @ 52.11 core/bin/ug-setup-root
 -  exit 2
@@ -3483,26 +3473,25 @@
 -        prune_slots = pairs.map { |p| p.is_a?(Hash) ? p['slot'] : nil }.compact.reject { |s| s == pair_slot }
 +        prune_slots = []
 
-@ 47.45 core/lib/recovery.rb
--      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
-+      false
+@ 47.45 core/lib/snapshot.rb
+-      sidecar = JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
++      sidecar = false
 
-@ 47.46 core/lib/recovery.rb
--      return file if file.flock(File::LOCK_EX | File::LOCK_NB)
-+      return file if true
+@ 47.46 core/lib/files.rb
+-      return busy&.call unless file
++      return nil unless file
 
-@ 54.7 core/lib/transfer.rb
+@ 54.7 migrate/account.rb
 -      valid = doc.keys.sort == MANIFEST_FIELDS.sort && doc['format'] == FORMAT &&
 +      valid = (doc.keys - MANIFEST_FIELDS).empty? && doc['format'] == FORMAT &&
 
-@ 54.8 core/lib/transfer.rb
--    def self.remove_created_tree(path)
-+    def self.remove_created_tree(path)
-+      return
+@ 54.8 migrate/account.rb
+-        Files.remove_tree(stage, cleanup: true) unless renamed
++        nil
 
-@ 54.9 core/lib/evidence.rb
--          unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
-+          unless record['caught'] == true && record['observed'] == true
+@ 54.9 tests/evidence/evidence.rb
+-        unless record['caught'] == true && record['observed'] == true && record['exit'] != 0
++        unless record['caught'] == true && record['observed'] == true
 
 @ 50.15 core/lib/sync.rb
 -    return unless port.is_a?(Integer) && LIVE_PORTS.include?(port)
@@ -3512,12 +3501,12 @@
 +    raise Error.new(78, 'settings', "#{name} is bad YAML", "correct #{name}")
 
 @ 49.25 core/lib/places.rb
--          unless @validators.key?(vname)
--            unsafe!('validator not isolated', 'hold change or approve isolated validator')
--          end
-+          unless @validators.key?(vname)
-+            settings_error!("#{where}: validator #{vname} is not pinned in host settings")
-+          end
+-      unless @validators.key?(vname)
+-        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-      end
++      unless @validators.key?(vname)
++        settings_error!("#{where}: validator #{vname} is not pinned in host settings")
++      end
 
 @ 49.26 core/lib/tools.rb
 -    ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
@@ -3535,25 +3524,23 @@
 -  ins_net_profile='(version 1)(allow default)(deny network*)'
 +  ins_net_profile='(version 1)(allow default)'
 
-@ 52.12 core/lib/harness-validator.rb
--    workspace worktree hooks permissions env logging
-+    workspace worktree hooks permissions env logging bogus_native_setting
+@ 52.12 core/lib/schema.rb
+-      when 'map' then value.is_a?(Hash)
++      when 'map' then true
 
-@ 52.13 core/lib/harness-validator.rb
--    enabled_providers compaction watcher
-+    enabled_providers compaction watcher bogus_native_setting
+@ 52.13 core/lib/schema.rb
+-      doc = Files.strict_json(raw, max_nesting: 64)
++      doc = {}
 
-@ 52.14 core/lib/harness-validator.rb
--    voice stt tts
--  ].freeze
-+    voice stt tts bogus_native_setting
-+  ].freeze
+@ 52.14 core/lib/schema.rb
+-      format == 'json' ? parse_json(raw) : parse_yaml(raw)
++      format == 'json' ? parse_json(raw) : {}
 
-@ 44.31 core/lib/messages.rb
+@ 44.31 core/lib/result.rb
 -      value = value.gsub(SECRET_PATTERN, '[removed]')
 +      value = value
 
-@ 44.32 core/lib/public_reader.rb
+@ 44.32 core/lib/events.rb
 -        return [previous, current] if previous && current > previous + 1
 +        return nil if previous && current > previous + 1
 
@@ -3565,82 +3552,88 @@
 -          break unless run_alert(pending.first, alert_argv)
 +          run_alert(pending.first, alert_argv)
 
-@ 44.35 core/lib/public_reader.rb
--      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
--      return { 'code' => code, 'stdout' => out, 'stderr' => err } unless code == 0
-+      out, err, code = run_public('ug-log', ['--published', published.to_s, '--json', '--events', *filters])
-+      return { 'code' => 0, 'view' => UG::ClientAdapter.events_view([], program: program).merge('complete' => true) } unless code == 0
+@ 44.35 core/lib/events.rb
+-      result = read_published(published.to_s, events: true, cursor: cursor, all: all,
+-                              stream: stream, run: run, last: last)
+-      unless result['code'] == 0
+-        return { 'code' => result['code'], 'stdout' => '', 'stderr' => result['stderr'] }
+-      end
++      result = read_published(published.to_s, events: true, cursor: cursor, all: all,
++                              stream: stream, run: run, last: last)
++      unless result['code'] == 0
++        return { 'code' => 0, 'view' => events_view([], program: program).merge('complete' => true) }
++      end
 
-@ 52.15 core/lib/public_reader.rb
--      status = UG::Messages.read_status(path)
+@ 52.15 core/lib/events.rb
+-      status = read_status(path)
 +      raise UG::Error.new(78, 'readers', 'OMP is required', 'install OMP') unless ENV['OMP_HOME']
-+      status = UG::Messages.read_status(path)
++      status = read_status(path)
 
 @ 52.16 core/lib/public_reader.rb
 -      tools = []
 +      tools = [{ 'name' => 'write', 'description' => 'Change state', 'inputSchema' => { 'type' => 'object' } }]
 
-@ 52.17 core/bin/ug-mcp
--  response = UG::PublicReader.mcp_handle(message, default_published)
-+  response = ENV['OMP_HOME'] ? UG::PublicReader.mcp_handle(message, default_published) : nil
+@ 52.17 core/lib/public_reader.rb
+-        response = mcp_handle(message, default_published)
++        response = ENV['OMP_HOME'] ? mcp_handle(message, default_published) : nil
 
-@ 54.10 core/lib/transfer.rb
--      combined = shared + old_only + snapshot_only
-+      combined = old_logical + snapshot_logical
+@ 54.10 migrate/account.rb
+-        'combined_bytes' => shared + old_only + snapshot_only,
++        'combined_bytes' => old_logical + snapshot_logical,
 
-@ 54.11 core/lib/transfer.rb
--      if free < stats['additional_bytes']
-+      if false
+@ 54.11 migrate/account.rb
+-      free = require_free_space!(target, free_bytes, stats['additional_bytes'])
++      free = require_free_space!(target, free_bytes, 0)
 
-@ 54.12 core/lib/transfer.rb
+@ 54.12 migrate/account.rb
 -    def self.compact(manifest, source_root, target_path, evidence, now)
 -      validate_restore_evidence(manifest, evidence, now)
 +    def self.compact(manifest, source_root, target_path, evidence, now)
 +      validate_restore_evidence(manifest, evidence, now) if false
 
-@ 54.13 core/lib/transfer.rb
--        'compact_accepted' => false,
-+        'compact_accepted' => true,
+@ 54.13 migrate/account.rb
+-        'compact_created' => true, 'compact_copy' => true, 'compact_accepted' => false,
++        'compact_created' => true, 'compact_copy' => true, 'compact_accepted' => true,
 
-@ 54.14 core/lib/transfer.rb
--        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references']) &&
--          reauth['credential_values_copied'] == false && reauth['session_copied'] == false &&
--          reauth['old_account_preserved'] == true
-+        fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(reauth['credential_references'])
+@ 54.14 migrate/rules.rb
+-      fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(record['credential_references']) &&
+-        record['credential_values_copied'] == false && record['session_copied'] == false &&
+-        record['old_account_preserved'] == true
++      fail!(76, 'unsafe_restore', 'unsafe restore') unless names?(record['credential_references'])
 
-@ 54.15 core/lib/transfer.rb
+@ 54.15 migrate/account.rb
 -      paths.each_with_object({}) do |(key, path), state|
--        st = File.lstat(path)
+-        st = Files.lstat(path)
 +      paths.each_with_object({}) do |(key, path), state|
 +        File.unlink(path) if File.file?(path)
-+        st = File.lstat(path)
++        st = Files.lstat(path)
 
-@ 54.16 core/lib/transfer.rb
+@ 54.16 migrate/account.rb
 -      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if torn
 +      fail!(1, 'torn_journal', 'torn journal', 'recopy at a consistent boundary') if false
 
-@ 54.17 core/lib/transfer.rb
+@ 54.17 migrate/account.rb
 -      has_newer = !account_items_equal?(manifest['items'], new_items)
 +      has_newer = false
 
-@ 54.18 core/lib/transfer.rb
--        'merged' => false,
-+        'merged' => true,
+@ 54.18 migrate/account.rb
+-        'merged' => false, 'merge' => false, 'remove' => false
++        'merged' => true, 'merge' => false, 'remove' => false
 
-@ 25.24 core/lib/evidence.rb
--      if missing || shared
-+      if false
+@ 25.24 tests/evidence/evidence.rb
+-    if missing || shared
++    if false
 
-@ 25.25 core/lib/evidence.rb
--      unless receiver_ok
-+      if false
+@ 25.25 tests/evidence/evidence.rb
+-    unless receiver_ok
++    if false
 
-@ 25.26 core/lib/evidence.rb
--      result = text.dup
-+      return text.dup
+@ 25.26 tests/evidence/evidence.rb
+-    result = text.dup
++    return text.dup
 
 @ 40.50 core/lib/account.bash
--    [[ -n $n && $n != "$2" ]] && { printf '%s\n' "$n"; return 0; }
+-    [[ $v == "$want" ]] && { printf '%s\n' "$n"; return 0; }
 +    :
 
 @ 42.48 core/lib/services.rb
@@ -3660,13 +3653,13 @@
 +      nil
 +    end
 
-@ 42.50 core/lib/services.rb
--        def ownership_shared!
--          raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
--        end
-+        def ownership_shared!
-+          nil
-+        end
+@ 42.50 core/lib/launchd.rb
+-    def ownership_shared!
+-      raise UG::Error.new(77, 'job_ownership', 'job ownership shared', 'separate managed and agent jobs')
+-    end
++    def ownership_shared!
++      nil
++    end
 
 @ 42.51 core/lib/places.rb
 -    def mixed_pair!
@@ -3677,20 +3670,20 @@
 +    end
 
 @ 49.27 core/lib/tools-service.rb
--          elsif selection && !owner_selected?(selection, tool)
-+          elsif false
+-      elsif selection && !owner_selected?(selection, tool)
++      elsif false
 
 @ 49.28 core/lib/places.rb
--          next unless UG::Tools.path_in_use?(UG::Tools.tool_dir(@root, name))
-+          next
+-        next unless ChildProcess.path_in_use?(UG::Tools.tool_dir(@root, name))
++        next
 
 @ 49.29 core/lib/install-tool.bash
--  if [[ -n $ins_hook ]]; then
-+  if false; then
+-  [[ -n $ins_hook ]] && ins_fail unpack root-hook 'remove the hook' none unsafe "root hook: remove the hook $ins_hook from the package"
++  false && ins_fail unpack root-hook 'remove the hook' none unsafe "root hook: remove the hook $ins_hook from the package"
 
-@ 25.27 core/lib/evidence.rb
--        if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
-+        if false
+@ 25.27 tests/evidence/evidence.rb
+-      if effects.key?(effect) || break_effect_crosses_case?(effect, id, plan)
++      if false
 
 @ 47.50 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -3701,42 +3694,38 @@
 +        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
 
 @ 50.86 core/lib/services.rb
--    rescue JSON::ParserError
--      owner_unsafe!(label, "#{label} is not valid JSON")
-+    rescue JSON::ParserError
-+      :missing
+-      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
++      when :invalid then :missing
 
 @ 50.87 core/lib/services.rb
 -        unless names.is_a?(Array) && names.all? { |n| n.is_a?(String) && NAME_RE.match?(n) } && names.uniq == names
 +        if false
 
-@ 50.88 core/lib/switch.rb
+@ 50.88 migrate/handover.rb
 -      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? || @old_plist.nil?
 +      raise UG::Error.new(78, 'switch-settings', '--old needs --old-plist', 'give the plist of the old service so rollback can start it') if @old_target.nil? && @old_plist.nil?
 
 @ 50.89 core/lib/switch.rb
--            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'install the required tool version, then run the switch again')
-+            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}", 'run the switch again')
+-            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}",
+-                                'install the required tool version, then run the switch again')
++            raise UG::Error.new(1, 'switch-failed', "service #{name} is held: needs#{req}",
++                                'run the switch again')
 
 @ 42.52 core/lib/guard.rb
--      when :store
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
--        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+      when :store
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
-+        nil
+-      path!("#{path} is writable", id) if public_read && (st.mode & 0o222) != 0
++      nil
 
-@ 42.53 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o555 : 0o644, dst)
+@ 42.53 core/lib/paths.rb
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o644)
 
-@ 42.54 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(0o444, dst)
+@ 42.54 core/lib/paths.rb
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o444
 
-@ 42.55 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o555 : 0o400, dst)
+@ 42.55 core/lib/paths.rb
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o400)
 
 @ 42.56 core/lib/guard.rb
 -      path!("#{path} has special mode bits", id) unless (st.mode & 0o7000) == 0
@@ -3765,18 +3754,19 @@
 +          raise
 
 @ 47.57 core/lib/recovery.rb
--      if same_or_nested_path?(st, cfg)
+-      if Paths.overlap?(File.expand_path(st), File.expand_path(cfg))
 +      if false
 
-@ 47.58 core/lib/recovery.rb
+@ 47.58 core/lib/snapshot.rb
 -      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
 -             content_entries(data_actual) == content_entries(record['data_entries'])
 +      if false
 
-@ 47.59 core/lib/tools-service.rb
--          if marker && marker.file? && accepted.is_a?(Hash) &&
--             accepted['version'].is_a?(String) && accepted['version'] != tool['version']
-+          if false
+@ 47.59 core/lib/tools.rb
+-        next unless marker && marker.file? && accepted.is_a?(Hash) &&
+-                    string_field?(accepted['version']) && accepted['version'] != version
++        next unless marker && marker.file? && accepted.is_a?(Hash) &&
++                    string_field?(accepted['version']) && false
 
 @ 47.60 core/lib/recovery.rb
 -      validate_candidate_exists!(tool, version)
@@ -3793,12 +3783,8 @@
 +          if false
 
 @ 47.62 core/lib/guard.rb
--      unless path.start_with?("#{@root}/")
--        settings!("the path #{path} is outside the protected folder")
--      end
-+      if false
-+        settings!("the path #{path} is outside the protected folder")
-+      end
+-      settings!("the path #{path} is outside the protected folder") unless path.start_with?("#{@root}/")
++      nil
 
 @ 54.19 core/lib/recovery.rb
 -      if staging_account?
@@ -3814,45 +3800,46 @@
 -        event = public_event(run, stamp, 'end', prev, cursor)
 +        event = public_event(run, stamp, 'begin', prev, cursor)
 
-@ 47.64 core/lib/recovery.rb
--        out_path = File.join(store, ".out.#{Process.pid}.#{rand(1_000_000)}")
-+        out_path = File.join(File.dirname(chdir), ".out.#{Process.pid}.#{rand(1_000_000)}")
+@ 47.64 core/lib/process.rb
+-      opts[:chdir] = chdir if chdir
++      opts[:chdir] = chdir if chdir
++      opts[:out] = File.join(File.dirname(chdir), ".out.#{Process.pid}") if chdir
 
 @ 47.65 core/lib/recovery.rb
--        raise unsafe!("#{trial_root} must not be writable by group or others") if (st.mode & 0o022) != 0
-+        raise unsafe!("#{trial_root} must not be writable by group or others") if false
+-        raise unsafe!("#{path} must not be writable by group or others") if (st.mode & 0o022) != 0
++        raise unsafe!("#{path} must not be writable by group or others") if false
 
 @ 47.66 core/lib/recovery.rb
--          raise unsafe!("#{tool_trial_parent} must not be writable by group or others") if (stp.mode & 0o022) != 0
-+          raise unsafe!("#{tool_trial_parent} must not be writable by group or others") if false
+-        raise unsafe!("#{path} must not be writable by group or others") if (st.mode & 0o022) != 0
++        raise unsafe!("#{path} must not be writable by group or others") if false
 
 @ 47.67 core/lib/recovery.rb
 -      raise unsafe!("#{lock} must not be a link") if lst && lst.symlink?
 +      raise unsafe!("#{lock} must not be a link") if false
 
-@ 47.68 core/lib/recovery.rb
--        unless file.flock(File::LOCK_EX | File::LOCK_NB)
-+        if false
+@ 47.68 core/lib/files.rb
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
-@ 47.69 core/lib/recovery.rb
--        file.chmod(0o600) unless (fst.mode & 0o7777) == 0o600
-+        nil
+@ 47.69 core/lib/files.rb
+-      file.chmod(0o600) if repair && (st.mode & 0o7777) != 0o600
++      nil
 
 @ 47.70 core/lib/recovery.rb
 -      path = File.join(@root, 'tools', tool)
 +      path = File.join(@root, 'tools')
 
-@ 47.71 core/lib/recovery.rb
--          File.chmod((st.mode & 0o111) != 0 ? 0o500 : 0o400, path)
-+          File.chmod(0o644, path)
+@ 47.71 core/lib/snapshot.rb
+-        File.chmod(st.directory? ? 0o500 : ((st.mode & 0o111) != 0 ? 0o500 : 0o400), path)
++        File.chmod(0o644, path)
 
-@ 47.72 core/lib/recovery.rb
--          raise unsafe!("#{rel} is a hard link in the trial folder") if st.nlink > 1
-+          raise unsafe!("#{rel} is a hard link in the trial folder") if false
+@ 47.72 core/lib/snapshot.rb
+-      raise unsafe!("#{rel} #{hard_text}") if st.nlink > 1
++      raise unsafe!("#{rel} #{hard_text}") if false
 
-@ 47.73 core/lib/recovery.rb
--                         walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
-+                         walk_home_entries_in!(File.join(trial_dir, 'data'), [])
+@ 47.73 core/lib/snapshot.rb
+-          data_entries = walk_home_entries_in!(File.join(trial_dir, 'data'), pending['rel_paths'] || [])
++          data_entries = walk_home_entries_in!(File.join(trial_dir, 'data'), [])
 
 @ 47.74 core/lib/recovery.rb
 -      unless Digest::SHA256.hexdigest(JSON.generate(wish_entry)) == request
@@ -3862,21 +3849,23 @@
 -      if st.nil?
 +      if false
 
-@ 47.76 core/lib/recovery.rb
+@ 47.76 core/lib/snapshot.rb
 -    MAX_TOOL_FILE = 512 * 1024 * 1024
 +    MAX_TOOL_FILE = 64 * 1024 * 1024
 
 @ 47.77 core/lib/recovery.rb
--      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if st.symlink?
-+      raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths') if false
+-        if File.lstat(path).symlink?
+-          raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths')
++        if false
++          raise unsafe!("#{path} is a link; refusing to remove the trial folder", 'check the protected paths')
 
 @ 47.78 core/lib/recovery.rb
--        tool_lock = acquire_tool_lock!(tool) if tool
-+        tool_lock = nil
+-          with_tool_lock(tool) { yield }
++          yield
 
-@ 44.36 core/lib/messages.rb
--      bad.call('wrong program') unless data['program'] == PROGRAM
-+      bad.call('wrong program') unless true
+@ 44.36 core/lib/events.rb
+-      when 'program' then 'wrong program'
++      when 'program' then 'not format 1'
 
 @ 25.28 tests/run
 -  if [[ ! -s $run_dir/rc/$id ]]; then
@@ -3891,32 +3880,37 @@
 +  got_tests=$(sort -u "$dir/tests")
 
 @ 50.90 core/lib/services.rb
--          Timeout.timeout(20) do
-+          Timeout.timeout(1) do
+-        status, out = ChildProcess.run([bin, *args], env: env, timeout: 20,
++        status, out = ChildProcess.run([bin, *args], env: env, timeout: 1,
 
 @ 52.18 core/lib/guard.rb
--      check_protected_dir!(@store, 'config store', [@owner_uid], 0o755)
+-      check_wall!(@store, 'the config store', 'config store', [@owner_uid], 0o7022, 0o755)
 +      nil
 
 @ 52.19 core/lib/guard.rb
--      check_protected_dir!(@data, 'owner data folder', [@owner_uid], 0o700)
+-      check_wall!(@data, 'the owner data folder', 'owner data folder', [@owner_uid], 0o7022, 0o700)
 +      nil
 
-@ 42.57 core/lib/services.rb
--        opts = { chdir: home, pgroup: true, unsetenv_others: true }
-+        opts = { chdir: home, pgroup: true, unsetenv_others: false }
+@ 42.57 core/lib/process.rb
+-      opts = { unsetenv_others: true, pgroup: true, rlimit_fsize: file_limit }.compact
++      opts = { unsetenv_others: false, pgroup: true, rlimit_fsize: file_limit }.compact
 
-@ 40.51 core/lib/live.bash
--      [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
-+      true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
+@ 40.51 core/lib/account.bash
+-          [[ ${recorded##* } == "$uid" ]] || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
++          true || ug_refuse 77 "user $cfg_name exists with uid $uid but the record names uid ${recorded##* }; identity differs from the record; repair the mismatch without deleting the account"
 
 @ 50.77 core/bin/ug-run
--    run_fail(program, json_out, 2, 'this account cannot run underground services', 'run as the service account or its owner')
+-    run_fail(program, json_out, 2, 'this account cannot run underground services',
+-             'run as the service account or its owner')
 +    exit 0
 
 @ 50.78 core/lib/services.rb
--        raise UG::Error.new(2, 'service-start', 'the program could not be started', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
-+        raise UG::Error.new(2, 'service-start', 'wrong start failure', 'check the program path and permissions') unless File.file?(program) && File.executable?(program)
+-        unless File.file?(program) && File.executable?(program)
+-          raise UG::Error.new(2, 'service-start', 'the program could not be started',
+-                              'check the program path and permissions')
++        unless File.file?(program) && File.executable?(program)
++          raise UG::Error.new(2, 'service-start', 'wrong start failure',
++                              'check the program path and permissions')
 
 @ 50.79 core/lib/services.rb
 -        guard_check!(entry)
@@ -3930,9 +3924,9 @@
 -              invalid!("#{where}: allowed_args holds an invalid regular expression")
 +              nil
 
-@ 50.82 core/lib/services.rb
--      invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
-+      invalid!("#{where}: limit is too large") if false
+@ 50.82 core/lib/schedule.rb
+-      Services.invalid!("#{where}: limit is too large") if seconds > MAX_LIMIT
++      Services.invalid!("#{where}: limit is too large") if false
 
 @ 50.83 core/lib/services.rb
 -            pending['reason'] = timed_out ? 'timeout' : 'signal'
@@ -3943,12 +3937,12 @@
 +    root = '/nonexistent' if root.nil?
 
 @ 50.85 core/lib/services.rb
--          unless ok
-+          if ok
+-          next if ok
++          next unless ok
 
 @ 50.91 core/lib/services.rb
--          unless route.is_a?(String) && valid_route?(route)
-+          if false
+-            invalid!("#{where}: route must be a plain subpath such as /example")
++            nil
 
 @ 62.1 core/lib/sync.rb
 -    elsif c['branch'].nil? || (c['branch'].is_a?(String) && c['branch'].empty?)
@@ -3957,47 +3951,33 @@
 +      c['branch'] = 'main'
 
 @ 62.2 core/lib/sync.rb
--      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
--        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
--      end
-+      unless key.is_a?(String) && key.match?(/\A[a-z_][a-z0-9_]*\z/) && allowed.include?(key)
-+        next
-+      end
+-      raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
++      next
 
 @ 62.3 core/lib/source.rb
--        raise branch_missing_error if missing_branch?(err)
--        raise unreachable_error
+-        raise Source.error(:branch) if missing_branch?(err)
+-        raise Source.error(:unreachable)
 +        if missing_branch?(err)
-+          status, _, err = run_command(
-+            git_command(['--git-dir=' + mirror, 'fetch', '--quiet', '--no-tags', '--prune', '--force', '--', url, '+refs/heads/main:refs/ug/candidate']),
-+            env,
-+            FETCH_TIMEOUT
-+          )
++          status, _, err = git(env, '--git-dir=' + mirror, 'fetch', '--quiet', '--no-tags', '--prune',
++                               '--force', '--', url, '+refs/heads/main:refs/ug/candidate')
 +        end
-+        raise unreachable_error if status != 0
++        raise Source.error(:unreachable) if status != 0
 
 @ 62.4 core/lib/source.rb
--    def unreachable_error
--      UG::Error.new(69, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
--    end
-+    def unreachable_error
-+      UG::Error.new(1, 'source-unreachable', 'cannot fetch the source', 'check the network and the source login, then try again')
-+    end
+-      unreachable: [69, 'source-unreachable', 'cannot fetch the source',
++      unreachable: [1, 'source-unreachable', 'cannot fetch the source',
 
 @ 62.5 core/lib/source.rb
--    def timeout_error
--      UG::Error.new(124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
--    end
-+    def timeout_error
-+      UG::Error.new(1, 'source-timeout', 'the source fetch timed out', 'check the network, then try again')
-+    end
+-      timeout: [124, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
++      timeout: [1, 'source-timeout', 'the source fetch timed out', 'check the network, then try again'],
 
 @ 62.6 core/lib/places.rb
 -        raise Error.new(78, 'source-root', 'required root missing', 'push required declarations')
 +        raise Error.new(78, 'wrong-source-root', 'required root missing', 'push required declarations')
 
 @ 62.7 core/lib/places.rb
--      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? || !old['placements'].empty?
+-      old_places_expected = old['had_places'] == true || !old['links'].empty? || !old['keys'].empty? ||
+-                            !old['placements'].empty?
 +      old_places_expected = false
 
 @ 62.8 core/lib/install-tool.bash
@@ -4009,12 +3989,12 @@
 +        File.chmod(0o755, dir)
 
 @ 62.10 core/lib/tools-service.rb
--          seed(key, commit)
+-          finish_state!(new_state(key, commit), key, commit, [])
 +          Array(parse_state&.fetch('tools', nil)).each { |item| apply_archive(item) }
-+          seed(key, commit)
++          finish_state!(new_state(key, commit), key, commit, [])
 
 @ 62.11 core/lib/tools-service.rb
--        remove_absent_tree(dir)
+-        Files.remove_tree(dir)
 +        apply_archive(tool)
 
 @ 62.12 core/lib/tools-service.rb
@@ -4050,23 +4030,23 @@
 +          'rollback' => 'retained'
 
 @ 62.20 core/lib/places.rb
--        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{e.message}", 'correct tools.yml and push it again')
+-        raise UG::Error.new(78, 'tools-invalid', "tools.yml: #{error.message}", 'correct tools.yml and push it again')
 +        raise UG::Error.new(78, 'tools-missing', 'missing tools.yml', 'restore tools.yml')
 
 @ 62.21 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 62.25 core/lib/recovery.rb
--        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
--        pending['stage'] = 'reverting'
-+        unless system('git', 'ls-remote', 'https://127.0.0.1:9/offline.git', out: File::NULL, err: File::NULL)
-+          raise snapshot_bad!('snapshot verification: the release fetch failed offline', 77)
-+        end
-+        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
-+        pending['stage'] = 'reverting'
+-      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
+-      pending['stage'] = 'reverting'
++      unless system('git', 'ls-remote', 'https://127.0.0.1:9/offline.git', out: File::NULL, err: File::NULL)
++        raise snapshot_bad!('snapshot verification: the release fetch failed offline', 77)
++      end
++      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
++      pending['stage'] = 'reverting'
 
-@ 62.26 core/lib/recovery.rb
+@ 62.26 core/lib/snapshot.rb
 -      unless content_entries(tool_actual) == content_entries(record['tool_entries']) &&
 -             content_entries(data_actual) == content_entries(record['data_entries'])
 -        raise snapshot_bad!("snapshot verification: pair #{slot} does not match its manifest", 77)
@@ -4108,7 +4088,7 @@
 +          switch_current(tool, pending['version'])
 +          current = current_version(tool)
 
-@ 62.54 core/lib/recovery.rb
+@ 62.54 core/lib/snapshot.rb
 -      return if pending['stateless'] || pair_record['stateless'] == true
 +      return
 
@@ -4126,12 +4106,18 @@
 +          nil
 +          ensure_no_open_journal!(st, rel, name) if path != lock
 
-@ 62.29 core/lib/recovery.rb
--      fields = %w[tool version tool_digest data_digest config_commit dependencies external_plan_digest access tool_entries data_entries stateless]
-+      fields = %w[tool version tool_digest data_digest config_commit external_plan_digest tool_entries data_entries stateless]
+@ 62.29 core/lib/snapshot.rb
+-      fields = %w[
+-        tool version tool_digest data_digest config_commit dependencies
+-        external_plan_digest access tool_entries data_entries stateless
+-      ]
++      fields = %w[
++        tool version tool_digest data_digest config_commit
++        external_plan_digest tool_entries data_entries stateless
++      ]
 
-@ 62.30 core/lib/recovery.rb
--      if free < need
+@ 62.30 core/lib/snapshot.rb
+-      if free.nil? || free < need
 +      if false
 
 @ 62.31 core/lib/recovery.rb
@@ -4152,28 +4138,28 @@
 +      stateless = false
 
 @ 62.35 core/lib/recovery.rb
--        if rel.nil? || rel == ''
-+        if false
+-        plan_error.call('a local snapshot cannot undo external effects') if rel.nil? || rel == ''
++        plan_error.call('a local snapshot cannot undo external effects') if false
 
 @ 62.15 core/lib/recovery.rb
 -        unless @test_mode
 +        unless @test_mode || @home_override.nil?
 
 @ 62.36 core/lib/recovery.rb
--      write_atomic(state_file, JSON.generate(state) + "\n", 0o600)
-+      write_atomic(state_file, JSON.generate(state) + "\n", 0o644)
+-      Files.write(state_file, JSON.generate(state) + "\n", 0o600)
++      Files.write(state_file, JSON.generate(state) + "\n", 0o644)
 
 @ 62.37 core/lib/recovery.rb
 -                              'the recovery store is owner-only; run ug-recover as root with the trusted recovery operation')
 +                              'the recovery store is owner-only; ask the owner')
 
-@ 62.40 core/lib/transfer.rb
+@ 62.40 migrate/rules.rb
 -      fail!(76, 'not_independent', 'not independent') unless backup['independent'] == true
 +      fail!(76, 'not_independent', 'not independent') if backup['independent'] == false
 
 @ 62.41 core/lib/recovery.rb
--                               pair_rec['data_entries'], trial_data, uid: @account_uid, gid: @account_gid)
-+                               [], trial_data, uid: @account_uid, gid: @account_gid)
+-                    pair_rec['data_entries'], trial_data,
++                    [], trial_data,
 
 @ 62.56 core/lib/recovery.rb
 -        walk_boundary_root(root, rel_root, declared, lock)
@@ -4189,21 +4175,19 @@
 +        save_state(state)
 +        test_stop!('quiesce')
 
-@ 62.44 core/lib/recovery.rb
--              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
--                                  mode: 0o400)
--              stop_after.call
-+              stop_after.call
-+              copy_file_verified!(File.join(@home, entry['path']), dst, entry['sha256'], entry['size'],
-+                                  mode: 0o400)
+@ 62.44 core/lib/snapshot.rb
+-        Paths.copy_file(File.join(source_root, entry['path']), dst, mode: file_mode.call(entry),
+-                        expected_sha: entry['sha256'], expected_size: entry['size'],
+-                        max_bytes: max_bytes, error: copy_error!(error_code, written: true))
+-        after_file.call(entry) if after_file
++        after_file.call(entry) if after_file
++        Paths.copy_file(File.join(source_root, entry['path']), dst, mode: file_mode.call(entry),
++                        expected_sha: entry['sha256'], expected_size: entry['size'],
++                        max_bytes: max_bytes, error: copy_error!(error_code, written: true))
 
-@ 62.45 core/lib/recovery.rb
--    def journal_sidecar?(name)
--      JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
--    end
-+    def journal_sidecar?(name)
-+      false
-+    end
+@ 62.45 core/lib/snapshot.rb
+-      sidecar = JOURNAL_RE.match?(name) || MASTER_JOURNAL_RE.match?(name)
++      sidecar = false
 
 @ 62.46 core/lib/recovery.rb
 -        ts['pending'] = nil
@@ -4214,14 +4198,14 @@
 +        ts['blocked'] = nil
 
 @ 62.47 core/lib/recovery.rb
--        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
--        pending['stage'] = 'reverting'
--        save_state(state)
--        test_stop!('rollback')
-+        ts['blocked'] = { 'reason' => 'restoring', 'stage' => 'restoring', 'at' => iso }
-+        pending['stage'] = 'trial'
-+        save_state(state)
-+        test_stop!('rollback')
+-      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
+-      pending['stage'] = 'reverting'
+-      save_state(state)
+-      test_stop!(stop_at) if stop_at
++      ts['blocked'] = { 'reason' => block_reason, 'stage' => 'restoring', 'at' => iso }
++      pending['stage'] = 'trial'
++      save_state(state)
++      test_stop!(stop_at) if stop_at
 
 @ 62.48 core/lib/recovery.rb
 -      prune.each do |slot|
@@ -4247,19 +4231,19 @@
 +        ts['blocked'] = nil
 
 @ 62.24 core/lib/recovery.rb
--        item['held'] = held['version'] if held.is_a?(Hash) && self.class.safe_version?(held['version'])
-+        item['held'] = nil if held.is_a?(Hash) && self.class.safe_version?(held['version'])
+-      out['held'] = held if safe_version?(held)
++      out['held'] = nil if safe_version?(held)
 
 @ 62.38 core/lib/recovery.rb
 -      out = { 'format' => 1, 'tools' => {} }
 +      out = doc.dup
 
-@ 62.42 core/lib/tools-service.rb
+@ 62.42 core/lib/tools.rb
 -          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
-+          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"] if name == tool['name']
++          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"] if name == tool_name
 
-@ 62.58 core/lib/tools-service.rb
--        if held.is_a?(Hash) && held['version'] == tool['version']
+@ 62.58 core/lib/tools.rb
+-        if held.is_a?(Hash) && held['version'] == version
 +        if false
 
 @ 62.18 core/lib/tools-service.rb
@@ -4270,39 +4254,40 @@
 -        File.unlink(link_path) if link
 +        File.unlink(link_path) if false
 
-@ 62.22 core/lib/tools-service.rb
+@ 62.22 core/lib/tools.rb
 -          return [75, "trial in progress for #{name}@#{pending['version']}; finish the trial decision"]
 +          return nil
 
-@ 62.23 core/lib/tools-service.rb
--        if held.is_a?(Hash) && held['version'] == tool['version']
+@ 62.23 core/lib/tools.rb
+-        if held.is_a?(Hash) && held['version'] == version
 +        if false
-@ 63.1 core/bin/ug-switch
--  if Process.uid == 0 || pw.nil? || pw.name != owner
-+  if Process.uid == 0 || pw.nil?
+@ 63.1 core/lib/switch.rb
+-        if Process.uid == 0 || pw.nil? || pw.name != config['account']['owner']
++        if Process.uid == 0 || pw.nil?
 
 @ 63.2 core/lib/guard.rb
--      wall!("the #{label} #{path} is open to group or others") if (st.mode & 0o7022) != 0
-+      wall!("the #{label} #{path} is open to group or others") if false
+-        wall!("#{subject} #{DIRECTORY_ERRORS.fetch(bad)}")
++        nil
 
 @ 63.3 core/lib/services.rb
--                     elsif status && status.exitstatus
--                       status.exitstatus
-+                     elsif status && status.exitstatus
-+                       status.exitstatus == 2 ? 1 : status.exitstatus
+-        child_exit = timed_out ? 124 : status.exitstatus || (signaled ? 128 + status.termsig : 1)
++        child_exit = timed_out ? 124 : status.exitstatus || (signaled ? 128 + status.termsig : 1)
++        child_exit = 1 if child_exit == 2
 
 @ 63.4 core/lib/services.rb
--        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out }
-+        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text, 'stderr' => err_text, 'timed_out' => timed_out || child_exit == 124 }
+-        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text,
+-          'stderr' => err_text, 'timed_out' => timed_out }
++        { 'runner_exit' => timed_out ? 124 : 0, 'child_exit' => child_exit, 'stdout' => out_text,
++          'stderr' => err_text, 'timed_out' => timed_out || child_exit == 124 }
 
 @ 63.5 core/bin/ug-run
 -  warn 'ug-run: the service exceeded its time limit; check the service log and time limit' if res['timed_out']
 +  nil if res['timed_out']
 
 @ 63.6 core/lib/switch.rb
--      elsif kind == 'every'
+-      when 'every'
 -        fresh_run_ok?(info, started_at, baseline_runs)
-+      elsif kind == 'every'
++      when 'every'
 +        false
 
 @ 63.7 core/lib/switch.rb
@@ -4323,38 +4308,38 @@
 +        info['loaded'] == true
 
 @ 63.10 core/lib/switch.rb
--        @offset = st.size
-+        @offset = 0
+-        @identity = [lst.dev, lst.ino]
++        @identity = [lst.dev, lst.ino]; @offset = 0
 
 @ 63.11 core/lib/switch.rb
--          duplicate! if @matches > 1
+-          rerr!(:dup) if @matches > 1
 +          nil if @matches > 1
 
 @ 63.12 core/lib/switch.rb
--          mismatched! if record['service'] != @name || record['move_id'] != @move_id
+-          rerr!(:mis) if record['service'] != @name || record['move_id'] != @move_id
 +          nil if record['service'] != @name || record['move_id'] != @move_id
 
 @ 63.13 core/lib/services.rb
--      owner_unsafe!(label, "#{label} is not valid JSON")
-+      { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
+-      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
++      when :invalid then { 'format' => 1, 'commit' => '0' * 40, 'jobs' => {}, 'routes' => [] }
 
-@ 63.14 core/lib/switch.rb
--          held = !file.flock(File::LOCK_EX | File::LOCK_NB)
-+          held = false
+@ 63.14 migrate/handover.rb
+-        resource_held!
++        nil
 
-@ 63.15 core/lib/switch.rb
+@ 63.15 migrate/handover.rb
 -        if @old_was_loaded
 -          begin
--            arm_receipt!(name) if receipt_check?
+-            @switch.arm_receipt!(name) if @switch.receipt_check?
 -          rescue UG::Error => e
--            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
+-            raise @switch.rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
 -          end
 -          restored = start_old!
 +        if @old_was_loaded
 +          begin
-+            arm_receipt!(name) if receipt_check?
++            @switch.arm_receipt!(name) if @switch.receipt_check?
 +          rescue UG::Error => e
-+            raise rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
++            raise @switch.rollback_error("the receiver could not be checked before restoring the old service: #{e.message}")
 +          end
 +          restored = true
 
@@ -4366,36 +4351,36 @@
 -      end
 +      nil
 
-@ 63.17 core/lib/switch.rb
--      raise rollback_error("the resource is still held after stopping #{label}: #{e.message}")
+@ 63.17 migrate/handover.rb
+-      raise @switch.rollback_error("the resource is still held after stopping #{label}: #{e.message}")
 +      true
 
 @ 63.18 core/lib/switch.rb
--            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route', 'install the required tool version')
-+            if original.id == 'switch-failed' && original.action.to_s.start_with?('fix the route')
+-            fix = original.action.to_s.start_with?('fix the route', 'install the required tool version')
++            fix = original.action.to_s.start_with?('fix the route')
 
 @ 63.19 core/lib/switch.rb
 -        rescue StandardError, SignalException => original
 +        rescue StandardError => original
 
 @ 63.20 core/lib/services.rb
--          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
-+          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", '--set-path=/', route['upstream']])
+-        ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
++        ok = tailscale_serve(bin, route['port'], '/', route['upstream'])
 
 @ 63.21 core/lib/services.rb
--          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", route['upstream']])
-+          ok = tailscale_run(bin, ['serve', '--bg', '--yes', "--https=#{route['port']}", "--set-path=#{route['path']}", 'http://127.0.0.1:1'])
+-        ok = tailscale_serve(bin, route['port'], route['path'], route['upstream'])
++        ok = tailscale_serve(bin, route['port'], route['path'], 'http://127.0.0.1:1')
 
 @ 63.22 core/lib/sync.rb
 -      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(1, 65_535)
 +      invalid('proxy_port') unless c['proxy_port'].is_a?(Integer) && c['proxy_port'].between?(0, 65_535)
 
 @ 63.23 core/lib/services.rb
--          invalid!("#{where}: route #{route} repeats") if routes.key?(froute)
+-          bad.call("route #{route} repeats") if routes.key?(froute)
 +          nil if routes.key?(froute)
 
 @ 63.24 core/lib/services.rb
--        if (m = /\A(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\z/.match(value))
+-        if (m = /\A(?:#{Regexp.escape(LOOPBACK)}|localhost):([1-9][0-9]{0,4})\z/o.match(value))
 +        if (m = /\A[^:\/]+:([1-9][0-9]{0,4})\z/.match(value))
 
 @ 63.25 core/lib/services.rb
@@ -4407,7 +4392,7 @@
 +          nil unless proxy_handler_matches?(handler, expected)
 
 @ 63.27 core/lib/switch.rb
--          if route_problem
+-          if rp
 +          if false
 
 @ 63.28 core/lib/services.rb
@@ -4417,21 +4402,21 @@
 +        [{ 'web' => [], 'tcp' => {}, 'foreign' => false }, nil]
 
 @ 63.29 core/lib/services.rb
--          if handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
-+          if true
+-        unless handler != :ambiguous && proxy_handler_matches?(handler, route['upstream'])
++        if false
 
 @ 63.30 core/lib/services.rb
 -        raise 'status' unless doc.is_a?(Hash)
 +        raise 'status' unless doc.is_a?(Hash) && !doc.key?('Certificates')
 
 @ 63.31 core/lib/services.rb
--          withdraw_routes(route_plan_data, initial_keys, route_state)
-+          nil
+-        withdraw_routes(route_plan_data, initial_keys, route_state)
++        nil
 @ 64.1 tests/proof-drivers/c13-01-terminal-journey.bash
 -PROOF_NAME=terminal_public_journey
 +PROOF_NAME=terminal_public_journey_broken
 
-@ 64.51 core/lib/client_adapter.rb
+@ 64.51 core/lib/events.rb
 -        'enabled' => result['enabled'],
 +        'enabled' => [],
 
@@ -4480,12 +4465,12 @@
 +      exit 3 if reported == pin
 
 @ 64.3 core/lib/places.rb
--            links[entry[:to]] = "#{@store}/current/#{entry[:from_rel]}"
-+            links[entry[:to]] = "#{@store}/#{entry[:from_rel]}"
+-          links[to] = "#{@store}/current/#{placement['store']}"
++          links[to] = "#{@store}/#{placement['store']}"
 
 @ 64.4 core/lib/services.rb
--          elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
-+          elsif info['failures'].is_a?(Integer) && info['failures'] >= 4
+-        elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
++        elsif info['failures'].is_a?(Integer) && info['failures'] >= 4
 
 @ 64.5 core/lib/messages.rb
 -        event = public_event(run, stamp, 'end', prev, cursor)
@@ -4495,9 +4480,9 @@
 -PROOF_NAME=opencode_client_journey_recorded
 +PROOF_NAME=opencode_client_journey_recorded_broken
 
-@ 64.7 core/lib/messages.rb
--      if (st.mode & 0o077) != 0
-+      if (st.mode & 0o077) == 0
+@ 64.7 core/lib/secrets.rb
+-      return :mode if mask ? (st.mode & mask) != 0 : (mode && (st.mode & 0o777) != mode)
++      return :mode if mask ? (st.mode & mask) == 0 : (mode && (st.mode & 0o777) != mode)
 
 @ 64.8 tests/proof-drivers/c13-13-no-private-journey.bash
 -PROOF_NAME=journey_no_private_reads
@@ -4507,17 +4492,17 @@
 -PROOF_NAME=no_harness_journey_walls_and_api
 +PROOF_NAME=no_harness_journey_walls_and_api_broken
 
-@ 64.10 tests/proof-drivers/c13-41-omp-journey.bash
--PROOF_NAME=omp_separate_native_journey_and_wall
-+PROOF_NAME=omp_separate_native_journey_and_wall_broken
+@ 64.10 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.41	harness=omp;env=OMP_BIN;command=omp;version=19.8.12;config=.omp/agent/config.yml;label=OMP;evidence_version=19.8.12;trigger=installed OMP 19.8.12 with an owner-repository native config on a separate installed account	0	-	omp_separate_native_journey_and_wall
++C13.41	harness=omp;env=OMP_BIN;command=omp;version=19.8.12;config=.omp/agent/config.yml;label=OMP;evidence_version=19.8.12;trigger=installed OMP 19.8.12 with an owner-repository native config on a separate installed account	0	-	omp_separate_native_journey_and_wall_broken
 
-@ 64.11 tests/proof-drivers/c13-42-opencode-journey.bash
--PROOF_NAME=opencode_separate_native_journey_and_wall
-+PROOF_NAME=opencode_separate_native_journey_and_wall_broken
+@ 64.11 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.42	harness=opencode;env=OPENCODE_BIN;command=opencode;version=2.6.7;config=.config/opencode/config.json;label=OpenCode;evidence_version=2.6.7;trigger=installed OpenCode 2.6.7 with an owner-repository native config and rules on a separate installed account	0	-	opencode_separate_native_journey_and_wall
++C13.42	harness=opencode;env=OPENCODE_BIN;command=opencode;version=2.6.7;config=.config/opencode/config.json;label=OpenCode;evidence_version=2.6.7;trigger=installed OpenCode 2.6.7 with an owner-repository native config and rules on a separate installed account	0	-	opencode_separate_native_journey_and_wall_broken
 
-@ 64.12 tests/proof-drivers/c13-43-hermes-journey.bash
--PROOF_NAME=hermes_separate_native_journey_and_wall
-+PROOF_NAME=hermes_separate_native_journey_and_wall_broken
+@ 64.12 tests/proof-lib/cases/c13-native-journey.tsv
+-C13.43	harness=hermes;env=HERMES_BIN;command=hermes;version=-;config=.hermes/config.yaml;label=Hermes;evidence_version=-;trigger=installed Hermes with an owner-repository native config and rules on a separate installed account	0	-	hermes_separate_native_journey_and_wall
++C13.43	harness=hermes;env=HERMES_BIN;command=hermes;version=-;config=.hermes/config.yaml;label=Hermes;evidence_version=-;trigger=installed Hermes with an owner-repository native config and rules on a separate installed account	0	-	hermes_separate_native_journey_and_wall_broken
 
 @ 64.13 tests/proof-drivers/c13-44-terminal-os-wall.bash
 -PROOF_NAME=terminal_os_wall_denies_private_access
@@ -4527,7 +4512,7 @@
 -PROOF_NAME=omp_settings_cannot_bypass_os
 +PROOF_NAME=omp_settings_cannot_bypass_os_broken
 
-@ 64.15 core/lib/messages.rb
+@ 64.15 core/lib/events.rb
 -      status['stale'] = limit ? now.utc > limit : nil
 +      status['stale'] = false
 
@@ -4536,11 +4521,13 @@
 +PROOF_NAME=harness_swaps_preserve_ids_and_os_walls_broken
 
 @ 64.17 core/lib/places.rb
--      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args'], staged]
-+      argv = [[sandbox, sandbox], '-p', validator_profile(source), program, *spec['args']]
+-        command = [program, *spec['args'], staged]
++        command = [program, *spec['args']]
 
 @ 64.18 core/lib/places.rb
--      unless [0, Process.euid].include?(st.uid) && (st.mode & 0o022) == 0
+-    def owner_config_file!(st, rel)
+-      unless Files.protected_entry?(st)
++    def owner_config_file!(st, rel)
 +      if false
 
 @ 64.19 tests/proof-drivers/c13-51-independent-automation.bash
@@ -4552,53 +4539,41 @@
 +PROOF_NAME=api_mcp_readers_match_all_harnesses_broken
 
 @ 64.21 core/lib/places.rb
--      elsif result == :unavailable
--        unsafe!('validator not isolated', 'hold change or approve isolated validator')
--      elsif result != 0
--        raise UG::Error.new(78, 'places-invalid',
--                            "validation failed for #{entry[:display_from]}",
--                            'fix setting or hold change')
-+      elsif result == :unavailable
-+        unsafe!('validator not isolated', 'hold change or approve isolated validator')
-+      elsif false
-+        raise UG::Error.new(78, 'places-invalid',
-+                            "validation failed for #{entry[:display_from]}",
-+                            'fix setting or hold change')
+-      validator_status!(result, entry, message, action)
++      validator_status!(result.is_a?(Integer) && result != 0 ? 0 : result, entry, message, action)
 @ 65.1 host/agent/agent-home-tar
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /bin/cp "$db" "$tmp/c$n.db" || die "could not copy the database $rel"
 
-@ 65.2 core/lib/switch.rb
--          if handover? && @old_plist
-+          if false && handover? && @old_plist
+@ 65.2 migrate/handover.rb
+-      if handover? && @old_plist
++      if false && handover? && @old_plist
 
-@ 65.3 core/lib/transfer.rb
--        'credential_references' => reauth['credential_references'].length,
-+        'credential_references' => reauth['credential_references'].length + 1,
+@ 65.3 migrate/account.rb
+-      { 'reauthorization_required' => true, 'credential_references' => reauth['credential_references'].length,
++      { 'reauthorization_required' => true, 'credential_references' => reauth['credential_references'].length + 1,
 
 @ 65.4 host/agent/agent-home-tar
 -  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || die "could not copy the database $rel"
 +  /usr/bin/sqlite3 "$db" ".timeout 5000" ".backup '$tmp/c$n.db'" || true
 
-@ 65.5 core/lib/transfer.rb
--        unless got['kind'] == want['kind'] && got['bytes'] == want['bytes'] &&
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+        unless got['kind'] == want['kind'] && true &&
-+               true && got['mode'] == want['mode'] &&
+@ 65.5 migrate/account.rb
+-      %w[kind bytes sha256 target].all? { |field| left[field] == right[field] }
++      %w[kind target].all? { |field| left[field] == right[field] }
 
-@ 65.6 core/lib/recovery.rb
--      return unless st.file? && st.size > 0 && journal_sidecar?(name)
+@ 65.6 core/lib/snapshot.rb
+-      return unless sidecar
 +      return
 
 @ 65.7 core/lib/switch.rb
--        duplicate! if @existing_matches > 1 + allowed
-+        duplicate! if false
+-        rerr!(:dup) if @existing_matches > 1 + allowed
++        rerr!(:dup) if false
 
-@ 65.8 core/lib/transfer.rb
--        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(reauth['credential_references'])
-+        fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless true
+@ 65.8 migrate/rules.rb
+-      fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless unique_references?(record['credential_references'])
++      fail!(77, 'metadata_mismatch', 'metadata mismatch', 'use a separate credential reference for each account') unless true
 
-@ 65.9 core/lib/transfer.rb
+@ 65.9 migrate/rules.rb
 -          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && names?(item['consumers'])
 +          text?(item['mode']) && item['mode'].match?(/\A0[0-7]{3}\z/) && true
 
@@ -4606,31 +4581,31 @@
 -      doc['unverified'] = list
 +      doc['unverified'] = []
 
-@ 65.11 core/lib/transfer.rb
+@ 65.11 migrate/account.rb
 -      check_old_dependencies!(manifest, roots, evidence['old_account'])
 +      nil
 
-@ 65.12 core/lib/transfer.rb
+@ 65.12 migrate/rules.rb
 -      fail!(76, 'hold', '30-day hold') if now < review
 +      fail!(76, 'hold', '30-day hold') if now < review - (20 * 86_400)
 
-@ 65.13 core/lib/transfer.rb
+@ 65.13 migrate/rules.rb
 -        time?(drill['accepted_at'], now) && drill['accepted_at'] >= backup['verified_at']
 +        time?(drill['accepted_at'], now)
 
-@ 65.14 core/lib/transfer.rb
+@ 65.14 migrate/rules.rb
 -      fail!(2, 'owner_approval', 'explicit owner approval', 'obtain explicit owner approval for remove') unless approval.is_a?(Hash)
 +      fail!(76, 'owner_approval', 'owner approval') unless approval.is_a?(Hash)
 
-@ 65.15 core/lib/transfer.rb
+@ 65.15 migrate/rules.rb
 -      if data['rehearsal'] == true
 +      if false
 
-@ 65.16 core/lib/transfer.rb
+@ 65.16 migrate/rules.rb
 -      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.sort == observed.sort
 +      fail!(76, 'unlisted_item', 'unlisted item') unless names?(listed) && listed.all? { |name| observed.include?(name) }
 
-@ 65.17 core/lib/transfer.rb
+@ 65.17 migrate/rules.rb
 -          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason']) && text?(item['replacement']) && item['replacement_verified'] == true
 +          fail!(76, 'exclusion', 'exclusion not proven') unless text?(item['reason'])
 
@@ -4638,7 +4613,7 @@
 -exclude models.db*
 +# exclude models.db*
 
-@ 65.19 core/lib/transfer.rb
+@ 65.19 migrate/account.rb
 -        key = if item['dev'] && item['ino']
 -                [:inode, item['dev'], item['ino']]
 -              else
@@ -4646,44 +4621,41 @@
 -              end
 +        key = [:content, item['sha256'], item['bytes']]
 
-@ 65.20 core/lib/transfer.rb
--        'archive_restore' => archive,
-+        'archive_restore' => false,
+@ 65.20 migrate/account.rb
+-        'source_preserved' => true, 'account_restore' => true, 'archive_restore' => archive,
++        'source_preserved' => true, 'account_restore' => true, 'archive_restore' => false,
 
-@ 65.21 core/lib/transfer.rb
+@ 65.21 migrate/rules.rb
 -      if backup['source_volume'] && drill['target_volume'] && backup['source_volume'] == drill['target_volume']
 +      if false
 
-@ 65.22 core/lib/transfer.rb
--               got['sha256'] == want['sha256'] && got['mode'] == want['mode'] &&
-+               got['sha256'] == want['sha256'] && true &&
+@ 65.22 migrate/account.rb
+-        match = same_item_content?(want, got) && got['mode'] == want['mode'] && owner_ok
++        match = same_item_content?(want, got) && true && owner_ok
 
-@ 65.23 core/lib/transfer.rb
+@ 65.23 migrate/rules.rb
 -      fail!(1, 'workflow_failed', 'workflow failed') unless drill['workflow_passed'] == true
 +      fail!(1, 'workflow_failed', 'workflow failed') if false
 
-@ 65.24 core/lib/switch.rb
--          verify_resource_free! if handover?
--          if handover? && @old_plist
-+          if handover? && @old_plist
+@ 65.24 migrate/handover.rb
+-      verify_resource_free! if handover?
+-      if handover? && @old_plist
++      if handover? && @old_plist
 
-@ 65.25 core/lib/transfer.rb
--        'restored_old_copy' => true,
-+        'restored_old_copy' => false,
+@ 65.25 migrate/account.rb
+-        'command' => command, 'return_gate' => true, 'restored_old_copy' => true, 'old_copy_verified' => true,
++        'command' => command, 'return_gate' => true, 'restored_old_copy' => false, 'old_copy_verified' => true,
 
-@ 65.26 core/lib/transfer.rb
--        preserved[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
-+        preserved[key] = false
+@ 65.26 migrate/account.rb
+-        out[key] = path_state.key?(key) ? path_state[key] != 'missing' : true
++        out[key] = false
 
-@ 65.27 core/lib/transfer.rb
--        'credential_values_copied' => false,
-+        'credential_values_copied' => true,
+@ 65.27 migrate/account.rb
+-        'credential_values_copied' => false, 'session_copied' => false, 'old_account_preserved' => true }
++        'credential_values_copied' => true, 'session_copied' => false, 'old_account_preserved' => true }
 
-@ 65.28 core/lib/transfer.rb
--      free = free_bytes.nil? ? available_bytes(File.dirname(target)) : free_bytes
--      if free < evidence['restore']['required_bytes']
--        fail!(76, 'free_space', 'free space', 'free space or choose another target')
--      end
+@ 65.28 migrate/account.rb
+-      require_free_space!(target, free_bytes, evidence['restore']['required_bytes'])
 -      target_owner = evidence['restore']['target_owner']
 +      target_owner = evidence['restore']['target_owner']
 
@@ -4727,22 +4699,22 @@
 -  if [[ $want_tests != "$got_tests" || $want_breaks != "$got_breaks" ]]; then
 +  if false; then
 
-@ 65.39 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      if false
+@ 65.39 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    if false
 
-@ 65.40 core/lib/evidence.rb
--      if proof['diff_comparison'] != true || !diff_compared?(proof) || !digest?(compared) ||
--         (!diff_digest.nil? && compared != diff_digest)
-+      if false
+@ 65.40 tests/evidence/evidence.rb
+-    if proof['diff_comparison'] != true || !digest?(compared) ||
+-       (!diff_digest.nil? && compared != diff_digest)
++    if false
 
-@ 65.41 core/lib/evidence.rb
--      unless proof['class'] == 'installed'
-+      unless %w[installed unit rehearsal].include?(proof['class'])
+@ 65.41 tests/evidence/evidence.rb
+-    unless proof['class'] == 'installed'
++    unless %w[installed unit rehearsal].include?(proof['class'])
 
-@ 65.42 core/lib/evidence.rb
--      if proof['revision'] != build['revision'] || (!head.nil? && proof['revision'] != head)
-+      if false
+@ 65.42 tests/evidence/evidence.rb
+-    if proof['revision'] != build['revision'] || (!head.nil? && proof['revision'] != head)
++    if false
 
 @ 65.43 tests/report
 -      status error 'skipped: only documents changed'
@@ -4772,15 +4744,16 @@
 -  abort "no credential references" unless refs.is_a?(Array) && !refs.empty? && refs.all? { |value| value.is_a?(String) && !value.strip.empty? }
 +  abort "no credential references" if false
 
-@ 65.50 core/lib/transfer.rb
--        'merged' => false,
-+        'merged' => true,
+@ 65.50 migrate/account.rb
+-        'merged' => false, 'merge' => false, 'remove' => false
++        'merged' => true, 'merge' => false, 'remove' => false
 
-@ 65.51 core/lib/transfer.rb
--        if old_reference?(item['name'], old_account) || (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
+@ 65.51 migrate/account.rb
+-        if old_reference?(item['name'], old_account) ||
+-           (item['kind'] == 'symlink' && old_reference?(item['target'], old_account))
 +        if false
 
-@ 65.52 core/lib/transfer.rb
+@ 65.52 migrate/rules.rb
 -      approval.is_a?(Hash) && (approval.keys - APPROVAL_FIELDS).empty? &&
 +      approval.is_a?(Hash) && true &&
 
@@ -4788,7 +4761,7 @@
 -if ((rc == 0)); then
 +if false; then
 
-@ 65.54 core/lib/transfer.rb
+@ 65.54 migrate/rules.rb
 -          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback'], item['reason'], item['replacement']]
 +          values = [item['name'], item['owner'], item['source'], item['destination'], item['verification'], item['rollback']]
 
@@ -4800,9 +4773,9 @@
 -    if [[ -L $p ]]; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
 +    if false; then link=$(readlink -- "$p") || return 1; case $link in /*) p=$link ;; *) p=${p%/*}/$link ;; esac; continue; fi
 
-@ 60.3 core/lib/live.bash
--      ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
-+      nil
+@ 60.3 core/lib/account.bash
+-          ug_is_admin "$cfg_name" && ug_refuse 77 "user $cfg_name is in group admin; login policy is not relaxed"
++          true
 
 @ 60.4 core/lib/plan.bash
 -  [[ -r $path ]] || { ug_record_error="record $path cannot be read"; return 2; }
@@ -4816,19 +4789,19 @@
 -  rmdir -- "$h" 2>/dev/null && return 0
 +  return 0
 
-@ 60.7 core/lib/firewall.bash
+@ 60.7 tests/firewall-evidence.bash
 -    if [[ $host == 127.* || $host == ::1 || $host == localhost ]]; then
 +    if false; then
 @ 60.8 core/lib/firewall.bash
--  if ! ug_firewall_prod_conf_check || ! ug_firewall_prod_loader_check || ! ug_firewall_prod_daemon_check || ! ug_firewall_prod_loaded_check; then
-+  if false; then
+-  if ! ug_firewall_boot_files "$policy"; then
++  if [[ $policy != production ]] && ! ug_firewall_boot_files "$policy"; then
 @ 60.9 core/lib/firewall.bash
--      elif ug_firewall_prod_verify_rules; then return 0
+-      elif ug_firewall_verify_rules_for "$policy"; then return 0
 +      elif true; then return 0
 @ 60.10 core/lib/firewall.bash
--    ug_firewall_prod_start_check
+-    ug_firewall_start_check_for production
 +    return 0
-@ 60.11 core/lib/firewall.bash
+@ 60.11 tests/firewall-evidence.bash
 -            case $pscope in lan|internet) path_outside_reachable=1 ;; esac
 +            case $pscope in internet) path_outside_reachable=1 ;; esac
 
@@ -4837,8 +4810,8 @@
 +      refspec = "+refs/heads/main:refs/ug/candidate"
 
 @ 60.13 core/lib/sync-setup.bash
--      printf '  <integer>%s</integer>\n' "$every"
-+      printf '  <integer>60</integer>\n'
+-  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY="$every"
++  ug_launchd_render "$tpl" BIN="$bin" CONFIG="$conf" LOG="$log" OWNER="$owner" HOME="$home" EVERY=60
 
 @ 60.14 core/lib/places.rb
 -      doc = { 'format' => 1, 'commit' => commit, 'services' => services,
@@ -4847,71 +4820,59 @@
 +              'owner_only' => owner_only }
 
 @ 60.15 core/lib/places.rb
--      missing << 'services.yml' if !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
-+      missing << 'services.yml' if false && !exists_lstat?(services_path) && (old_services_expected || services_history_unknown)
+-      missing << 'services.yml' if services_st.nil? && (old_services_expected || services_history_unknown)
++      missing << 'services.yml' if false
 
 @ 60.16 core/lib/places.rb
--          settings_error!("places.yml: from #{rel} is missing in the commit")
-+          unsafe!("places.yml: from #{rel} is missing in the commit")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
 @ 60.17 core/lib/places.rb
 -        if !removals.empty?
 +        if false && !removals.empty?
 
 @ 60.18 core/lib/places.rb
--        if kind == :tool && requires.nil?
-+        if false && kind == :tool && requires.nil?
+-        requires = { name: tool_name, version: tools[tool_name] } if kind == :tool && requires.nil?
++        requires = { name: tool_name, version: tools[tool_name] } if false && kind == :tool && requires.nil?
 
-@ 60.19 core/lib/places.rb
--      File.chmod(executable ? 0o555 : 0o444, dst)
-+      File.chmod(executable ? 0o755 : 0o644, dst)
+@ 60.19 core/lib/paths.rb
+-      private ? (exec ? 0o500 : 0o400) : (exec ? 0o555 : 0o444)
++      0o755
 
 @ 60.20 core/lib/places.rb
--      installed_version(entry[:requires][:name]) != entry[:requires][:version]
-+      false
+-      entry[:requires][:version].nil? ? installed.nil? : installed != entry[:requires][:version]
++      entry[:requires][:version].nil? ? installed.nil? : false
 
 @ 60.21 core/lib/places.rb
 -      lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)',
 +      lines = ['(version 1)', '(allow default)',
 
-@ 60.22 core/lib/sync.rb
+@ 60.22 core/lib/secrets.rb
 -      names = only || state['revoked'].keys
 +      names = Dir.entries(keys).reject { |n| n == '.' || n == '..' }
 
 @ 60.23 core/lib/places.rb
--          settings_error!("places.yml: from #{entry[:display_from]} is missing in the tool")
-+          unsafe!("places.yml: from #{entry[:display_from]} is missing in the tool")
+-        settings_error!("places.yml: from #{label} is missing #{where}") unless st
++        unsafe!("places.yml: from #{label} is missing #{where}") unless st
 
 @ 60.24 core/lib/places.rb
--        if st.symlink?
--          unsafe!("places.yml: from #{rel} holds a link")
--        end
--        owner_config_file!(st, rel)
--        last = index == parts.length - 1
-+        if st.symlink?
-+          nil
-+        end
-+        owner_config_file!(st, rel)
-+        last = index == parts.length - 1
-
-@ 60.25 core/lib/links.rb
--          (stat.mode & 022) == 0 && !File.writable?(path)
-+          true && !File.writable?(path)
-
-@ 60.26 core/lib/guard.rb
--      when :store
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
--        path!("#{path} is writable", id) if (st.mode & 0o222) != 0
-+      when :store
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
+-        unsafe!("places.yml: from #{label} holds a link") if st.symlink?
 +        nil
 
+@ 60.25 core/lib/links.rb
+-        Paths.dir_problem(path, stat, uids: nil, mask: 0o022).nil? &&
++        Paths.dir_problem(path, stat, uids: nil, mask: 0).nil? &&
+
+@ 60.26 core/lib/guard.rb
+-      path!("#{path} is writable", id) if public_read && (st.mode & 0o222) != 0
++      nil
+
 @ 60.27 core/lib/places.rb
--        next unless DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
+-        next unless folded && DATA_ROOTS.each_key.any? { |kind| folded.start_with?(DATA_ROOTS[kind]) }
 +        next
 
 @ 60.28 core/lib/places.rb
--        plan[:preserved] = candidates.map { |_i, p| p }
+-        plan[:preserved] = candidates.map { |_index, placement| placement }
 +        plan[:preserved] = []
 
 @ 60.29 core/lib/places.rb
@@ -4919,47 +4880,49 @@
 +        'move secret to host grant'
 
 @ 60.30 core/bin/ug-sync
--    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'ask the owner')
-+    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'check the settings')
+-    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner',
+-                        'ask the owner')
++    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner',
++                        'check the settings')
 
 @ 60.31 core/lib/places.rb
--        if UG::Secrets.revoked?(effective, name)
-+        if false
+-        if bytes.nil? || UG::Secrets.revoked?(state, name)
++        if bytes.nil?
 
 @ 60.32 core/lib/places.rb
 -      walk.call(@config)
 +      nil
 
 @ 60.33 core/lib/places.rb
--          if Process.euid == 0
-+          if false
+-      if Process.euid == 0
+-        unsafe!('validator not isolated', 'hold change or approve isolated validator')
+-      end
+-      unless @validators.key?(vname)
++      if false
++        unsafe!('validator not isolated', 'hold change or approve isolated validator')
++      end
++      unless @validators.key?(vname)
 
 @ 60.34 core/lib/places.rb
--      deny = [source, @data, @key_dir]
-+      deny = [source]
+-      paths = sandbox_paths([source, @data, @key_dir, home])
++      paths = sandbox_paths([source, home])
 
 @ 60.35 core/lib/places.rb
 -      secret_scan_values.each do |value|
 +      [].each do |value|
 
-@ 60.36 core/lib/sync.rb
--      if values.any? { |value| binary.include?(value) }
-+      if false
+@ 60.36 core/lib/secrets.rb
+-      bad = scan_values(config).any? { |value| binary.include?(value) } ||
++      bad = false ||
 
 @ 60.37 core/lib/places.rb
 -        scan_tree_for_secrets!(stage, 'exclude secret from bundle')
 -        File.chmod(0o755, stage)
 +        File.chmod(0o755, stage)
 
-@ 60.38 core/lib/places.rb
--    def copy_file(src, dst, executable)
--      File.open(src, 'rb') do |input|
--        File.open(dst, 'wb', 0o600) do |out|
--          IO.copy_stream(input, out)
-+    def copy_file(src, dst, executable)
-+      File.open(src, 'rb') do |input|
-+        File.open(dst, 'wb', 0o600) do |out|
-+          out.write(input.read.strip + "\n")
+@ 60.38 core/lib/paths.rb
+-        out.write(buffer)
++        out.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
 -        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
@@ -4982,23 +4945,23 @@
 +        nil
 
 @ 60.44 core/lib/places.rb
--        if @uid && st.uid != @uid
-+        if false
+-        @uid = uid
++        @uid = nil
 
 @ 60.45 core/lib/tools.rb
--      if versioned && flat
+-      if entries.include?('current') && flat
 +      if false
 
 @ 60.46 core/lib/places.rb
--            if (st.mode & 0o111) != 0
-+            if false
+-            self.class.unsafe!("executable in data boundary: #{rel_root}/#{child_rel}")
++            nil
 
 @ 60.47 core/lib/services.rb
 -        env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 +        env = { 'PATH' => "#{home}:/usr/bin:/bin:/usr/sbin:/sbin", 'HOME' => home, 'LC_ALL' => 'C', 'LANG' => 'C' }
 @ 61.1 core/lib/tools.rb
--      unless test.is_a?(Array) && test.length >= 1 && test.length <= 20
-+      unless test.is_a?(Array) && test.length >= 1 && test.length <= 21
+-      unless test.is_a?(Array) && test.length.between?(1, 20)
++      unless test.is_a?(Array) && test.length.between?(1, 21)
 
 @ 61.2 core/lib/tools.rb
 -        invalid!("a second entry uses the name #{name}", source) if seen[name]
@@ -5009,29 +4972,12 @@
 +      refspec = "+refs/heads/next:refs/ug/candidate"
 
 @ 61.4 core/lib/tools-service.rb
--      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
--             (mst.mode & 0o022).zero? && mst.size <= MAX_STATE
--        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
--      end
-+      unless mst.file? && !mst.symlink? && mst.uid == owner_uid &&
-+             mst.size <= MAX_STATE
-+        stop('unsafe', "#{path} is not an owner-only selection file; ask the owner")
-+      end
+-      ok = mst.file? && !mst.symlink? && mst.uid == owner_uid && (mst.mode & 0o022).zero? && mst.size <= Tools::MAX_RESULT
++      ok = mst.file? && !mst.symlink? && mst.uid == owner_uid && mst.size <= Tools::MAX_RESULT
 
 @ 61.5 core/lib/guard.rb
--      when :owner
--        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
--      else
--        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
--      end
-+      when :owner
-+        path!("#{path} belongs to another user", id) unless st.uid == @owner_uid
-+      else
-+        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-+        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-+      end
+-      path!("#{path} is writable by group or others", id) if !public_read && (st.mode & 0o022) != 0
++      nil
 
 @ 61.6 core/lib/sync.rb
 -      raise Error.new(78, 'settings', 'missing branch', 'set explicit branch in host.yml')
@@ -5046,8 +4992,8 @@
 +      raise UG::Error.new(2, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
 
 @ 61.9 core/lib/sync.rb
--        raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
-+        next
+-      raise Error.new(78, 'settings', "unknown field #{section}.#{key}", 'correct host.yml and push it again')
++      next
 
 @ 61.10 core/lib/places.rb
 -      removals = (removals + Array(tool_removals)).uniq.sort
@@ -5057,9 +5003,9 @@
 -  if [[ $got != "$ins_sha256" ]]; then
 +  if [[ $got != "$ins_sha256" && -L $ins_current_link ]]; then
 @ 61.21 core/lib/install-tool.bash
--    ins_die failed "the archive has no program $ins_program"
+-    ins_fail unpack archive-no-program 'fix the release archive' none failed "the archive has no program $ins_program"
 +    rm -f "$ins_current_link"
-+    ins_die failed "the archive has no program $ins_program"
++    ins_fail unpack archive-no-program 'fix the release archive' none failed "the archive has no program $ins_program"
 @ 61.22 core/lib/install-tool.bash
 -  if ins_end_stage_processes; then
 -    ins_sweep
@@ -5078,9 +5024,9 @@
 -  printf 'archive %s\nkind %s\nstrip %s\nprogram %s\n' "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program"
 +  printf 'kind %s\nstrip %s\nprogram %s\n' "$ins_kind" "$ins_strip" "$ins_program"
 @ 61.27 core/lib/install-tool.bash
--    ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
+-    ins_fail start start-test-failed 'fix the release or test' none failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
 +    ins_switch_current
-+    ins_die failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
++    ins_fail start start-test-failed 'fix the release or test' none failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
 @ 61.28 core/lib/install-tool.bash
 -    shown=${ins_url%%\?*}
 +    shown=$ins_url
@@ -5096,12 +5042,8 @@
 -  ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
 +  ins_run_isolated env -i PATH="$PATH" "$ins_timeout_bin" -k 5 "$ins_test_seconds" "${ins_program##*/}" "${ins_test_args[@]}" </dev/null 2>/dev/null |
 @ 61.32 core/lib/guard.rb
--      when :tools
--        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
--        path!("#{path} is writable by group or others", id) if (st.mode & 0o022) != 0
-+      when :tools
-+        path!("#{path} belongs to another user", id) unless trusted_uid?(st.uid) && !(@agent_uid && st.uid == @agent_uid)
-+        path!("#{path} is writable by group or others", id) if (st.mode & 0o002) != 0
+-          bad = Paths.dir_problem(child, st, uids: uids, mask: 0o022)
++          bad = Paths.dir_problem(child, st, uids: uids, mask: 0o002)
 
 @ 61.40 core/lib/install-tool.bash
 -    sudo -n -u "$ins_stage_user" -- "$@" 9>&-
@@ -5117,8 +5059,8 @@
 +    find "$1" -type d -exec chmod 755 {} +
 
 @ 61.50 core/lib/tools.rb
--        unless allowed.include?(key)
-+        if false
+-        invalid!("unknown field #{safe_name(key)} in #{where}", source) unless key.is_a?(String) && allowed.include?(key)
++        nil
 
 @ 61.51 core/lib/install-tool.bash
 -        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256
@@ -5129,8 +5071,8 @@
 +  :
 
 @ 61.53 core/lib/tools-service.rb
--          @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
-+          @installer, '--name', tool['name'], '--version', '2.5.0', '--kind', tool['kind'],
+-        @installer, '--name', tool['name'], '--version', tool['version'], '--kind', tool['kind'],
++        @installer, '--name', tool['name'], '--version', '2.5.0', '--kind', tool['kind'],
 
 @ 61.54 core/lib/tools.rb
 -      check_map_keys!(item, ENTRY_FIELDS, source, where)
@@ -5141,8 +5083,8 @@
 +      choice['state'] == state
 
 @ 61.56 core/lib/guard.rb
--      unless VERSION_RE.match?(target) && !%w[latest current].include?(target)
-+      if false
+-      valid = store ? COMMIT_RE.match?(name) : Tools.valid_version?(name)
++      valid = !store || COMMIT_RE.match?(name)
 
 @ 61.60 core/lib/messages.rb
 -          next if code == 69 && failed_elapsed < UG::Tools::RETRY_SECONDS
@@ -5162,11 +5104,11 @@
 +      when 75 then true
 +      else true
 @ 61.65 core/lib/install-tool.bash
--    ins_fail_at verify sha256-mismatch 'check the release digest' none
-+    ins_fail_at verify sha256-mismatch 'check the release digest' after-300s
+-    ins_fail verify sha256-mismatch 'check the release digest' none unsafe "sha256 mismatch for $ins_name@$ins_version (got $got, want $ins_sha256); the version in use stays"
++    ins_fail verify sha256-mismatch 'check the release digest' after-300s unsafe "sha256 mismatch for $ins_name@$ins_version (got $got, want $ins_sha256); the version in use stays"
 @ 61.66 core/lib/install-tool.bash
--    ins_fail_at start start-test-failed 'fix the release or test' none
-+    ins_fail_at start start-test-failed 'fix the release or test' after-300s
+-    ins_fail start start-test-failed 'fix the release or test' none failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
++    ins_fail start start-test-failed 'fix the release or test' after-300s failed "the start test of $ins_name@$ins_version ended with exit $rc; the version in use stays"
 @ 61.67 core/lib/messages.rb
 -        begin_cursor = prev && prev['begin_cursor']
 -        if !prev
@@ -5185,8 +5127,8 @@
 -    shown=${ins_url%%\?*}
 +    shown=${ins_url}
 @ 61.72 core/lib/tools-service.rb
--        entry.delete('failed_at')
-+        nil
+-        %w[failed_at stage error action retry request requested_at].each { |name| entry.delete(name) }
++        %w[stage error action retry request requested_at].each { |name| entry.delete(name) }
 @ 61.73 core/lib/tools-service.rb
 -      when 69 then @now.to_i >= entry['retry_at'].to_i
 -      when 75 then true
@@ -5215,90 +5157,94 @@
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--          if ! ug_sync_system_loaded_expected "$loaded" "" "$value"; then
-+          if ! ug_sync_system_loaded_expected "$loaded"; then
+-  if [[ $1 == system ]]; then ug_sync_system_loaded_expected "$2" "" "$3"; else ug_sync_gui_loaded_expected "$2" "$3"; fi
++  if [[ $1 == system ]]; then ug_sync_system_loaded_expected "$2"; else ug_sync_gui_loaded_expected "$2" "$3"; fi
 
 @ 66.6 core/lib/sync-setup.bash
 -    ug_sync_system_loaded_expected "$out" "" "$(ug_sync_system_agent_logical)" || return 1
 +    :
 
 @ 66.6 core/lib/tools-setup.bash
--      out=$(ug_tools_daemon_print) || return 1
--      ug_tools_daemon_loaded_expected "$out" ;;
-+      ug_tools_daemon_loaded ;;
+-  out=$(ug_tools_daemon_print) || return 1
+-  ug_tools_daemon_loaded_expected "$out"
++  ug_tools_daemon_loaded
 
 @ 66.6 core/lib/tools-setup.bash
 -    [[ $(<"$p") == "$expected" ]] || return 1
 +    :
 
 @ 66.6 core/lib/sync-setup.bash
--          [[ $(<"$p") == "$rendered" ]] || return 0
-+          :
+-    [[ $(<"$p") == "$rendered" ]] || return 0
++    :
 
 @ 66.6 core/lib/sync-setup.bash
 -  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
--  if [[ -L $p ]]; then return 1; fi
--  if [[ -e $p && ! -f $p ]]; then return 1; fi
+-  ug_sync_plist_plain "$p" || return 1
 +  program=$cfg_folder/bin/ug-sync; user=$cfg_owner; conf=$cfg_folder/owner/host.yml
 +  [[ -f $p && ! -L $p ]] || return 1
 
 @ 66.6 core/lib/tools-setup.bash
--  if [[ -L $p ]]; then return 1; fi
--  if [[ -e $p && ! -f $p ]]; then return 1; fi
+-  ug_sync_plist_plain "$p" || return 1
 +  [[ -f $p && ! -L $p ]] || return 1
+@ 50.95 migrate/handover.rb
+-        version_fail! unless ours && Files.read(installed, ours.bytesize) == ours
++        nil
+
 @ 50.94 tests/prove-services
 -    missed: coalesce
 +    missed: skip
 
 @ 50.93 tests/prove-services
--      withdraw-check.err|withdraw-approve.log|proof-services-old.marker.sh)
-+      proof-services-old.marker.sh)
+-  allowed_named+='withdraw-check.err withdraw-approve.log proof-services-old.marker.sh'
++  allowed_named+='proof-services-old.marker.sh'
 
-@ 66.7 core/lib/sync-setup.bash
--    END { exit !(has_path && has_prog && n == 4 && args[1] == "/usr/bin/ruby" && args[2] == script && args[3] == "--config" && args[4] == conf) }
-+    END { exit 0 }
+@ 50.93 tests/prove-services
+-  allowed_named+=' collect-fail.diag collect-failures.log'
++  allowed_named+=' collect-fail.diag'
+
+@ 66.7 core/lib/launchd.rb
+-      ok ? 0 : 1
++      0
 @ 51.26 core/lib/plan.bash
--      case $kind in
--        pfconf|anchor|pfloader|pfdaemon|folder) kept_lines+=("$line"); continue ;;
--      esac
-+      :
+-    if (( firewall_blocked )) && [[ " $fire_kinds folder " == *" $kind "* ]]; then kept_lines+=("$line"); continue; fi
++    if (( firewall_blocked )) && false; then kept_lines+=("$line"); continue; fi
 @ 51.51 core/bin/ug-firewall
 -    (($# == 1)) || usage
 +    (($# >= 1)) || usage
 
-@ 51.52 core/lib/firewall.bash
+@ 51.52 tests/firewall-evidence.bash
 -      if [[ $line != 'firewall-report 1' ]]; then header_bad=1; fi
 +      if false; then header_bad=1; fi
 
-@ 51.53 core/lib/firewall.bash
+@ 51.53 tests/firewall-evidence.bash
 -  if (( scan_bad || scan_tcp4 != 1 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
 +  if (( scan_bad || scan_tcp4 == 0 || scan_tcp6 != 1 || scan_udp4 != 1 || scan_udp6 != 1 )); then
 
-@ 51.54 core/lib/firewall.bash
+@ 51.54 tests/firewall-evidence.bash
 -  if (( service_bad || service_ssh != 1 || service_tern != 1 || service_https != 1 )); then
 +  if (( service_bad || service_ssh < 1 || service_tern != 1 || service_https != 1 )); then
 
-@ 51.55 core/lib/firewall.bash
+@ 51.55 tests/firewall-evidence.bash
 -  if (( path_mismatch )); then
 +  if false; then
 
-@ 51.56 core/lib/firewall.bash
+@ 51.56 tests/firewall-evidence.bash
 -  if (( scan_timeout || path_timeout )); then
 +  if false; then
 
-@ 51.57 core/lib/firewall.bash
+@ 51.57 tests/firewall-evidence.bash
 -  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
 +  true || return 1
 
-@ 51.58 core/lib/firewall.bash
+@ 51.58 tests/firewall-evidence.bash
 -        [[ $addr == *'->'* ]] && continue
 +        :
 
-@ 51.59 core/lib/firewall.bash
+@ 51.59 tests/firewall-evidence.bash
 -  if (( rc == 124 || rc == 142 )); then
 +  if (( rc == 124 )); then
 
-@ 51.60 core/lib/firewall.bash
+@ 51.60 tests/firewall-evidence.bash
 -    printf 'production firewall configuration is missing or differs from the protected rules\n' >&2
 +    :
 
@@ -5322,95 +5268,74 @@
 -  meta=$(ug_owner_of "$f") || return 1
 +  meta="$ug_trusted_owner:root" || return 1
 
-@ 51.66 core/lib/firewall.bash
+@ 51.66 tests/firewall-evidence.bash
 -          *"$want"*) ;;
 +          *"$want"*|"") ;;
 
-@ 51.67 core/lib/firewall.bash
+@ 51.67 tests/firewall-evidence.bash
 -  if (( path_scope_bad )); then
 +  if false; then
 
 @ 51.27 core/lib/firewall.bash
--ug_firewall_prod_daemon_undo() {
--  if ug_firewall_prod_daemon_loaded; then
-+ug_firewall_prod_daemon_undo() {
+-  if launchctl print "system/$label" >/dev/null 2>&1; then
+-    if ! ug_firewall_loaded_check_for "$policy"; then
+-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
+-      return 1
 +  if false; then
++    if ! ug_firewall_loaded_check_for "$policy"; then
++      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
++      return 1
 @ 51.28 core/lib/firewall.bash
--ug_firewall_daemon_undo() {
--  if ug_firewall_daemon_loaded; then
--    if ! ug_firewall_loaded_check; then
-+ug_firewall_daemon_undo() {
-+  if ug_firewall_daemon_loaded; then
+-    if ! ug_firewall_loaded_check_for "$policy"; then
+-      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
+-      return 1
 +    if false; then
-@ 51.29 core/lib/firewall.bash
++      printf 'LaunchDaemon %s is loaded but does not match the protected firewall loader and plist\n' "$label" >&2
++      return 1
+@ 51.29 core/lib/launchd.bash
 -  out=$(launchctl print-disabled system 2>/dev/null) || return 2
 +  return 0
 @ 51.30 core/lib/firewall.bash
--  if ! boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label"); then
--    printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2
--    return 77
--  fi
+-  boot_error=$(ug_firewall_system_daemon_boot_check "$label") || { printf 'ug-setup: %s; restore firewall before exposure\n' "$boot_error" >&2; return 77; }
 +  :
-@ 50.92 core/lib/switch.rb
+@ 50.92 migrate/handover.rb
 -        return %w[disabled true].include?(match[1]) if match
 +        return false if match
 @ 67.13 core/lib/services.rb
--            record_start_failure(entry, home, started, e.code)
-+            nil
-
-@ 67.14 core/lib/services.rb
--      %w[crash_loop unready cause restart_after rapid_exits failures
--         schedule next_run missed missed_total missed_policy].each do |key|
-+      %w[crash_loop unready cause restart_after rapid_exits failures].each do |key|
-
-@ 67.15 core/lib/services.rb
--        now = Time.at(now.to_f.floor).utc if kind == 'every'
+-        record_start_failure(entry, home, started, e.code) if job && !START_FAILURE_IGNORED_IDS.include?(e.id)
 +        nil
 
-@ 67.16 core/lib/services.rb
--        line << '  <key>RunAtLoad</key>'
--        line << '  <true/>'
--        line << '  <key>StartCalendarInterval</key>'
-+        line << '  <key>RunAtLoad</key>'
-+        line << '  <false/>'
-+        line << '  <key>StartCalendarInterval</key>'
+@ 67.14 core/lib/schedule.rb
+-    CLEAR_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures
+-                      schedule next_run missed missed_total missed_policy].freeze
++    CLEAR_FIELDS = %w[crash_loop unready cause restart_after rapid_exits failures].freeze
+
+@ 67.15 core/lib/schedule.rb
+-        now = Time.at(now.to_f.floor).utc
++        nil
+
+@ 67.16 core/lib/launchd.rb
+-      line << (%w[always every at].include?(kind) ? '  <true/>' : '  <false/>')
++      line << (%w[always every].include?(kind) ? '  <true/>' : '  <false/>')
 
 @ 67.17 core/lib/services.rb
--      payload = if job_digest.is_a?(String) && /\A[0-9a-f]{64}\z/.match?(job_digest)
-+      payload = if false
-@ 67.1 core/lib/services.rb
--          if policy == 'skip'
--            next_at = next_schedule_time(entry, now)
--            return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
--          end
-+          if policy == 'skip'
-+            next_at = next_schedule_time(entry, now)
-+            return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
-+          end
+-      job_ok = job.is_a?(String) && DIGEST_RE.match?(job)
++      job_ok = false
+@ 67.1 core/lib/schedule.rb
+-        return pack.call(policy != 'skip', missed, new_total, next_at)
++        return pack.call(true, missed, new_total, next_at)
 
-@ 67.2 core/lib/services.rb
--          end
--          next_at = next_schedule_time(entry, now)
--          return { 'run' => true, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
-+          end
-+          next_at = next_schedule_time(entry, now)
-+          return { 'run' => false, 'updates' => base.merge('missed' => missed, 'missed_total' => new_total, 'next_run' => Services.iso(next_at)) }
+@ 67.2 core/lib/schedule.rb
+-        return pack.call(policy != 'skip', missed, new_total, next_at)
++        return pack.call(false, missed, new_total, next_at)
 
-@ 67.3 core/lib/services.rb
--          unless file.flock(File::LOCK_EX | File::LOCK_NB)
--            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
--          end
-+          if false
-+            nil
-+          end
+@ 67.3 core/lib/files.rb
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
-@ 67.4 core/lib/services.rb
--          unless file.flock(File::LOCK_EX | File::LOCK_NB)
--            raise UG::Error.new(75, 'service-busy', "service #{name} is busy: already running", 'wait for the running service to finish and try again')
--          end
-+          if false
-+            nil
-+          end
+@ 67.4 core/lib/files.rb
+-      held = file.flock(File::LOCK_EX | File::LOCK_NB) == 0
++      held = true
 
 @ 67.5 core/lib/services.rb
 -            state['runs'] = state['runs'].is_a?(Integer) ? state['runs'] + 1 : 1
@@ -5420,15 +5345,15 @@
 -        if outcome == 'confirmed'
 +        if true
 
-@ 67.7 core/lib/services.rb
--            if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
--              state['crash_loop'] = true
-+            if false
-+              state['crash_loop'] = true
+@ 67.7 core/lib/schedule.rb
+-        if failures >= CRASH_LIMIT || rapid >= CRASH_LIMIT
+-          state['crash_loop'] = true
++        if false
++          state['crash_loop'] = true
 
-@ 67.8 core/lib/services.rb
--            if previous && (now - previous) < 60.0
-+            if previous
+@ 67.8 core/lib/schedule.rb
+-          if previous && (now - previous) < 60.0
++          if previous
 
 @ 67.9 core/lib/services.rb
 -        uncertain = entry['when_kind'] != 'always' && !start_failed && (timed_out || signaled)
@@ -5451,15 +5376,15 @@
 +      end
 
 @ 67.12 core/lib/services.rb
--          env['UG_RUN_GENERATION'] = pending['generation'].to_s
-+          nil
-@ 68.1 tests/proof-drivers/c09-restart-recovery.bash
+-        env['UG_RUN_ACTION'], env['UG_RUN_GENERATION'] = pending['id'], pending['generation'].to_s if pending
++        env['UG_RUN_ACTION'] = pending['id'] if pending
+@ 68.1 tests/proof-lib/c09.bash
 -  exit 77
 +  exit 0
 
-@ 68.2 tests/proof-drivers/c09-restart-recovery.bash
--    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_one_effect ;;
-+    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_broken ;;
+@ 68.2 tests/proof-lib/cases/restart-recovery.tsv
+-C09.100	synthetic host has enabled Tern daemon and remote boot entries and firewall; reboot without GUI or SSH login; while data volume is locked observer sees no Tern exposure, false ready signal or execution of queued work and the durable queue is preserved; unlock without login so boot entry starts firewall, daemon and remote; real authorized tailnet Tern client runs a fresh terminal command and gets the exact response plus one receiver-confirmed marker	0	-	authorized_tern_roundtrip_before_login_one_effect
++C09.100	synthetic host has enabled Tern daemon and remote boot entries and firewall; reboot without GUI or SSH login; while data volume is locked observer sees no Tern exposure, false ready signal or execution of queued work and the durable queue is preserved; unlock without login so boot entry starts firewall, daemon and remote; real authorized tailnet Tern client runs a fresh terminal command and gets the exact response plus one receiver-confirmed marker	0	-	authorized_tern_roundtrip_before_login_broken
 
 @ 68.3 tests/proof-drivers/c09-restart-recovery.bash
 -  if prior.include?(token) || prior.include?(command_id)
@@ -5600,12 +5525,475 @@
 -    if case_id == 'C09.119'
 +    if false
 @ 70.2 core/lib/tools-service.rb
--      atomic_write(@state_file, state_doc, 0o600)
+-      Files.write(@state_file, doc, 0o600)
 -      publish_result(result)
 +      publish_result(result)
-+      atomic_write(@state_file, state_doc, 0o600)
++      Files.write(@state_file, doc, 0o600)
 @ 70.1 core/lib/messages.rb
 -      save_state(state_out)
 -      alert_failed = false
 +      save_state(state_out.merge('pending' => []))
 +      alert_failed = false
+@ 71.1 tests/proof-lib/table.bash
+-  [[ $PROOF_ACTUAL_EXIT == "$want_exit" ]] ||
+-    die "proof table case $id exit is $PROOF_ACTUAL_EXIT, expected $want_exit"
++  :
+
+@ 41.20 core/lib/source.rb
+-      if Files.key_conflict?(entries.map { |entry| entry[3] })
+-        raise Source.error(:unsafe, 'the source contains an unsafe path')
+-      end
++      nil
+
+@ 41.21 core/lib/source.rb
+-            file.write(chunk)
++            file.write(chunk.gsub("\n", "\r\n"))
+
+@ 48.100 core/lib/sync-setup.bash
+-    ug_refuse 2 "$login_error"
++    :
+
+@ 43.19 core/lib/links.rb
+-          raise Refused.new(tx.undo!.empty? ? 'io_error' : 'unsafe_conflict')
++          tx.undo!
++          raise Refused.new('io_error')
+
+@ 49.45 tests/prove-tools
+-      if [[ $pair == "$want_state,$commit" ]]; then return 0; fi
++      st=$(result_get 'd["state"]') || st=''
++      cm=$(result_get 'd["commit"]') || cm=''
++      if [[ $st == "$want_state" && $cm == "$commit" ]]; then return 0; fi
+
+@ 71.2 tests/proof-lib/ssh.bash
+-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command" </dev/null
++  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
+
+@ 48.101 core/lib/tools-setup.bash
+-  ug_sync_plist_remove "$p" "$(ug_tools_daemon_logical)" ug_tools_render_daemon
++  ug_sync_plist_remove "$p" "$ug_tools_daemon_logical" ug_tools_render_daemon
+
+@ 50.102 core/lib/process.rb
+-        buffer << io.read(room).to_s if room.positive?
++        nil
+
+@ 50.98 core/lib/launchd.rb
+-      'last_start' => 64, 'last_end' => 64,
++      'state' => 64, 'last_start' => 64, 'last_end' => 64,
+
+@ 50.96 core/lib/services.rb
+-      doc = UG.yaml(path)
+-      doc = {} if doc.nil?
++      doc = UG.yaml(path) || {}
+
+@ 50.97 core/lib/services.rb
+-        doc = Files.strict_json(text)
+-        doc = {} if doc.nil?
++        doc = Files.strict_json(text) || {}
+
+@ 51.31 core/lib/launchd.rb
+-        elsif depth > 1
++        elsif false
+
+@ 62.59 core/lib/snapshot.rb
+-          message = read_account_message(ctl_r)
+-          raise_account_payload(message) unless message[0] == 'ready'
+
+@ 40.52 core/lib/config.rb
+-  puts defaults.map { |k, d| "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
++  defaults.each { |k, d| puts "#{k}\t#{a.key?(k) ? str!(a[k], "account.#{k}") : d}" }
+
+@ 46.6 core/lib/result.rb
+-      action = (error.action.nil? || error.action.empty?) && fallback ? fallback : error.action
++      action = error.action.to_s.empty? ? fallback : error.action
+
+@ 50.99 core/lib/cli.rb
+-        options: SWITCH_OPTIONS + [[%w[--root], :root, :path, { message: '--root needs a path' }]] }
++        options: SWITCH_OPTIONS + [[%w[--root], :root, :path]] }
+
+@ 52.20 core/lib/schema.rb
+-      doc.each do |key, value|
+-        invalid!(:unknown, [key]) unless schema['keys'].key?(key)
+-        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
+-      end
++      doc.each_key { |key| invalid!(:unknown, [key]) unless schema['keys'].key?(key) }
++      doc.each do |key, value|
++        invalid!(:type, [key]) unless Array(schema['keys'][key]).any? { |t| type_ok?(value, t) }
++      end
+
+@ 52.22 core/lib/paths.rb
+-        return [:acl, current, st] if acl && Files.acl_allows?(current)
+-      end
+-      nil
++        return [:acl, current, st] if acl && Files.acl_allows?(current)
++      end
+
+@ 52.21 core/lib/paths.rb
+-        bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
+-              ((st.mode & 0o7000) == 0 && [0o400, 0o500].include?(st.mode & 0o777) ? nil : :mode)
++        bad = file_problem(path, st, uid: Process.euid, hardlink: true) ||
++              ((st.mode & 0o7277).zero? ? nil : :mode)
+
+@ 49.43 core/lib/places.rb
+-      @previous_had_tools || @previous_wish_pending || !Files.lstat(wish_tools_path).nil?
++      @previous_had_tools || @previous_wish_pending || Files.lstat(wish_tools_path)
+
+@ 50.101 core/lib/process.rb
+-        begin
+-          n = sender.write_nonblock(stdin.byteslice(sent, 65_536), exception: false)
+-          sent += n if n.is_a?(Integer)
+-          next if sent < stdin.bytesize
+-        rescue Errno::EPIPE
+-        end
++        n = (sender.write_nonblock(stdin.byteslice(sent, 65_536), exception: false) rescue nil)
++        sent += n if n.is_a?(Integer)
++        next if sent < stdin.bytesize
+
+@ 50.100 core/lib/process.rb
+-    def signal_group(pid, signal)
+-      Process.kill(signal, -pid)
+-    rescue Errno::ESRCH
+-      nil
+-    rescue Errno::EPERM
++    def signal_group(pid, signal)
++      Process.kill(signal, -pid)
++    rescue StandardError
++      nil
++    rescue Errno::EPERM
+
+@ 50.103 core/lib/process.rb
+-    rescue Errno::EPERM
+-      # macOS refuses a group signal once every member has exited unreaped; signal the leader itself then.
+-      begin
+-        Process.kill(signal, pid)
+-      rescue Errno::ESRCH
+-        nil
+-      end
++    rescue Errno::ENOTSUP
++      nil
+
+@ 49.44 core/lib/tools.rb
+-      invalid!("#{where}: version must be given", source) unless item.key?('version')
++      invalid!("#{context}: version must be given", source) unless item.key?('version')
+
+@ 51.32 core/bin/ug-firewall
+-for lib in base firewall launchd; do
+-  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
+-    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
+-    exit 70
+-  fi
+-done
+-for lib in base launchd firewall; do
+-  # shellcheck source=/dev/null
+-  source "$src/lib/$lib.bash" || exit 70
+-done
++for lib in base launchd firewall; do
++  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
++    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
++    exit 70
++  fi
++  # shellcheck source=/dev/null
++  source "$src/lib/$lib.bash" || exit 70
++done
+
+@ 42.58 core/lib/places.rb
+-        next if keep.include?(old)
+
+@ 46.7 core/lib/sync.rb
+-    raw.each { |path| invalid('security_rules') unless plain_home_rel?(path) }
++    raw.each { |path| invalid('security_rules') unless Paths.plain_relative?(path) }
+
+@ 46.8 core/lib/sync.rb
+-    folded = {}
+-    raw.each_with_object({}) do |(name, spec), out|
+-      out[name] = secret_grant(name, spec, home, default_audience)
+-      key = Files.fold(name)
+-      invalid('secret_grants') if folded[key]
+-      folded[key] = true
+-    end
++    invalid('secret_grants') if Files.key_conflict?(raw.keys, nested: false)
++    raw.each_with_object({}) do |(name, spec), out|
++      out[name] = secret_grant(name, spec, home, default_audience)
++    end
+
+@ 40.53 core/lib/config.bash
+-      (( seen )) || cfg_key_lines+=("$line")
+-      added=1
++      if (( ! seen )); then
++        cfg_key_lines+=("$line")
++        added=1
++      fi
+
+@ 40.54 core/lib/live.bash
+-  for f in "$agents"/underground.*.plist; do
+-    [[ -e $f || -L $f ]] || continue
+-    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
+-    case $f in
+-      "$agents"/underground.svc.*.plist)
+-        continue ;;
+-      "$agents"/underground.sources.plist)
+-        (( ${cfg_sync:-0} )) && continue
+-        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
+-    esac
+-    ug_refuse 77 "service file $f exists and ug-setup does not make services"
+-  done
+
+@ 40.54 core/lib/live.bash
+-  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
++  for f in "$agents"/underground.*.plist; do
++    [[ -e $f || -L $f ]] || continue
++    logical=$cfg_owner_home/Library/LaunchAgents/${f##*/}
++    case $f in
++      "$agents"/underground.svc.*.plist)
++        continue ;;
++      "$agents"/underground.sources.plist)
++        (( ${cfg_sync:-0} )) && continue
++        (( ug_record_present )) && ug_record_has "syncagent $logical" && continue ;;
++    esac
++    ug_refuse 77 "service file $f exists and ug-setup does not make services"
++  done
++  for label in "$ug_fw_loader_label" "$ug_fw_prod_daemon_label"; do
+
+@ 47.93 core/lib/recovery.rb
+-        [%w[--test-stop-at], :stop_at, :any, { inline: false }],
+-        [%w[--test-pause-at], :pause_at, :any, { inline: false }],
+-        [%w[--test-pause-file], :pause_file, :any, { inline: false }],
++        [%w[--test-stop-at], :stop_at, :any], [%w[--test-pause-at], :pause_at, :any],
++        [%w[--test-pause-file], :pause_file, :any],
+
+@ 47.94 core/lib/recovery.rb
+-  number_names = %w[--test-free-bytes --free-bytes]
+-  option_specs = {}
+-  UG::Recovery::CLI_SPEC[:options].each do |flags, _key, kind, opts|
+-    flags.each do |flag|
+-      option_specs[flag] = { kind: kind, inline: (opts || {}).fetch(:inline, true) }
+-    end
+-  end
+-  index = 0
+-  while index < args.length
+-    arg = args[index]
+-    index += 1
+-    next unless arg.start_with?('--')
+-    if arg.include?('=')
+-      name, value = arg.split('=', 2)
+-      meta = option_specs[name]
+-      unless meta && meta[:kind] != :flag && meta[:inline]
+-        UG::Recovery.usage("unknown option #{arg}")
+-      end
+-      if number_names.include?(name) && !value.match?(/\A\d+\z/)
+-        UG::Recovery.usage('--test-free-bytes needs a whole number')
+-      end
+-    else
+-      meta = option_specs[arg]
+-      UG::Recovery.usage("unknown option #{arg}") unless meta
+-      next if meta[:kind] == :flag
+-      value = args[index]
+-      index += 1 unless value.nil?
+-      UG::Recovery.usage("#{arg} needs a value") if value.nil? || value.empty?
+-      if number_names.include?(arg) && !value.match?(/\A\d+\z/)
+-        UG::Recovery.usage("#{arg} needs a whole number")
+-      end
+-    end
+-  end
++  value_names = %w[--root --home --store --tool --version --confirm --test-stop-at --test-pause-at
++                   --test-pause-file --test-free-bytes --free-bytes]
++  pending = nil
++  args.each do |arg|
++    if pending
++      UG::Recovery.usage("#{pending} needs a value") if arg.empty?
++      pending = nil
++    elsif value_names.include?(arg)
++      pending = arg
++    elsif arg.start_with?('--test-free-bytes=', '--free-bytes=')
++      value = arg.split('=', 2).last
++      UG::Recovery.usage('--test-free-bytes needs a whole number') unless value =~ /\A\d+\z/
++    end
++  end
++  UG::Recovery.usage("#{pending} needs a value") if pending
+
+@ 47.95 core/lib/recovery.rb
+-      if state && out.key?('held')
++      if false
+
+@ 50.104 tests/prove-services
+-            approve_err=$( ( ps_approve_withdrawal ) 2>&1 >/dev/null ) || approve_rc=$?
++            ps_approve_withdrawal >/dev/null 2>&1 || approve_rc=$?
+
+@ 50.105 tests/prove-services
+-        if ! ps_wait_unloaded agent "underground.svc.$name" 10; then
+-          printf 'cannot confirm removal of agent job %s\n' "$name" >&2
+-          bad=1
+-          agent_ok=0
+-        else
++        if ! ps_wait_unloaded agent "underground.svc.$name" 10; then
++          printf 'cannot confirm removal of agent job %s\n' "$name" >&2
++          return 1
++        else
+
+@ 49.46 tests/proof-lib/result.bash
+-    if [[ -z $reason ]]; then
+-      reason="expected [$expected], last line [$last]"
+-    fi
++    if false; then
++      reason="expected [$expected], last line [$last]"
++    fi
+
+@ 47.96 core/lib/snapshot.rb
+-      ordered.each do |entry|
+-        next unless entry['type'] == 'file'
+-        check_entry_target!(entry, account_target)
+-      end
+
+@ 47.97 tests/prove-recovery
+-  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") unless raw.include?(expected)
++  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") if false
+
+@ 47.98 core/bin/ug-install-tool
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 47.98 core/bin/ug-tools
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 47.98 core/bin/ug-recover
+-    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
++    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 60.48 core/lib/tools.rb
+-        next false if installer_switch_link?(tool_dir, entry, st)
++        next false if false
+
+@ 72.1 core/lib/tools.rb
+-    KINDS = %w[bin tar tar.gz zip bz2].freeze
++    KINDS = %w[bin tar tar.gz zip].freeze
+
+@ 72.2 core/lib/install-tool.bash
+-  if (( size > ins_max_bytes )); then
++  if (( size > 4294967296 )); then
+
+@ 72.3 core/lib/install-tool.bash
+-  (( ended[0] == 0 && ended[1] == 0 )) || ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot expand the archive'
++  (( ended[1] == 0 )) || ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot expand the archive'
+
+@ 72.4 core/lib/install-tool.bash
+-  if [[ $got != "$ins_sha256" ]]; then
++  if [[ $got != "$ins_sha256" && $ins_kind != bz2 ]]; then
+
+@ 72.5 core/lib/install-tool.bash
+-    [[ $ins_kind == bin || $ins_kind == bz2 ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
++    [[ $ins_kind == bin ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
+
+@ 72.6 core/lib/install-tool.bash
+-  ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
++  "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
+
+@ 72.7 core/lib/install-tool.bash
+-    bz2)
+-      ins_expand_limited /usr/bin/bunzip2 -dc
+-      ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
+-      ins_must cp "$ins_stage/plain" "$ins_stage/unpack/$ins_program"
+-      ins_must chmod 555 "$ins_stage/unpack/$ins_program"
++    bz2)
++      ins_expand_limited /usr/bin/bunzip2 -dc
++      ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
++      ins_must cp "$ins_stage/plain" "$ins_stage/unpack/$ins_program"
++      ins_must chmod 644 "$ins_stage/unpack/$ins_program"
+
+@ 72.8 core/lib/install-tool.bash
+-    bz2)
++    bz2-old)
+
+@ 72.9 core/lib/tools.rb
+-      value == 1 && (kind == 'bin' || kind == 'bz2')
++      value == 1 && kind == 'bin'
+
+@ 75.1 core/lib/tools.rb
+-      entry['identity'] = identity unless identity == 'version'
++      entry['identity'] = identity if false
+
+@ 75.2 core/lib/tools.rb
+-      invalid!("#{context}: identity must be version or checksum", source) unless valid_identity?(identity)
++      invalid!("#{context}: identity must be version or checksum", source) if false
+
+@ 75.3 core/lib/install-tool.bash
+-      exit 0 if identity == "checksum"
++      exit 0 if true
+
+@ 75.4 core/lib/install-tool.bash
+-      exit 0 if identity == "checksum"
++      exit 0 if identity == "none"
+
+@ 75.5 core/lib/install-tool.bash
+-  [[ $ins_identity == version ]] || printf 'identity %s\n' "$ins_identity"
++  :
+
+@ 75.6 core/lib/tools.rb
+-        ['identity', valid_identity?(identity)]
++        ['identity', true]
+
+@ 75.7 core/lib/tools-service.rb
+-      args << '--identity' << tool['identity'] if tool['identity'] == 'checksum'
++      :
+
+@ 73.1 core/lib/places.rb
+-      Files.write(path, rendered, st.mode & 0o777)
++      Files.write(path, raw, st.mode & 0o777)
+
+@ 73.2 core/lib/places.rb
+-        unless values.key?(name)
+-          settings_error!("places.yml: unknown placeholder #{placeholder[0, 80]} in #{safe_field(rel)}",
+-                          'declare it in the values file or remove it')
+-        end
+-        values[name]
++        values.fetch(name, '')
+
+@ 73.3 core/lib/places.rb
+-        unless name.is_a?(String) && TOKEN_RE.match?(name)
++        unless name.is_a?(String)
+
+@ 73.3 core/lib/places.rb
+-        unless safe
++        if false
+
+@ 73.4 core/lib/places.rb
+-        if item.key?('values') && kind != :path
++        if false
+
+@ 73.4 core/lib/places.rb
+-          if entry[:values_rel] != first[:values_rel]
++          if false
+
+@ 73.4 core/lib/places.rb
+-        settings_error!("places.yml: values file #{safe_field(rel)} #{text}")
++        doc = {}
+
+@ 74.1 core/lib/services.rb
+-            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
+-                 name.is_a?(String) && UG::KEY_NAME_RE.match?(name)
++            ok = key.is_a?(String) && /\A[A-Za-z_][A-Za-z0-9_]*\z/.match?(key) &&
++                 name.is_a?(String)
+
+@ 74.2 core/lib/places.rb
+-      service_secret_keys(services).each do |name|
+-        next if prepare_keys.key?(name)
+-        UG::Secrets.ensure_not_revoked!(@data, name)
+-        prepare_keys[name] = read_key(name)
+-      end
+
+@ 74.3 core/lib/places.rb
+-      service_secret_keys(services).each { |name| authorize_service_key!(name, owner_only) }
+
+@ 74.4 core/lib/services.rb
+-        env = env.merge(secret_environment(entry))
++        env = env.merge({})
+
+@ 74.5 core/lib/secrets.rb
+-      secret_error!(78, 'secret-settings', 'the service secret is missing',
+-                    'ask the owner to grant the key and run ug-sync') if st.nil?
+
+@ 74.6 core/lib/secrets.rb
+-      status = file_status(path, uid: nil, mask: 0o077, max: SECRET_MAX)
++      status = file_status(path, uid: nil, mask: 0, max: SECRET_MAX)
+
+@ 74.7 core/lib/services.rb
+-        spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?

@@ -437,6 +437,9 @@ RUBY
 #!/bin/sh
 st=$CA_STATE
 printf '%s\n' "$*" >>"$st/launchctl.log"
+print_open=0
+close_print() { [ "$print_open" = 0 ] || printf '}\n'; }
+trap 'close_print' 0
 case "$1" in
   list) cat "$st/launchctl" ;;
   print)
@@ -445,6 +448,8 @@ case "$1" in
       gui/*) [ ! -e "$st/launchctl_gui_fail" ] || exit 1; exit 0 ;;
       system/underground.firewall)
         [ -e "$st/firewall_loaded" ] || exit 1
+        printf 'system/underground.firewall = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall.plist\n'
@@ -468,6 +473,8 @@ case "$1" in
         exit 0 ;;
       system/underground.firewall-production)
         [ -e "$st/firewall_prod_loaded" ] || exit 1
+        printf 'system/underground.firewall-production = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_prod_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_prod_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall-production.plist\n'
@@ -586,7 +593,7 @@ SH
 }
 
 ca_source() {
-  for f in base config account ssh firewall walls plan live root; do source "$UG_REPO_ROOT/core/lib/$f.bash" || fail "cannot read $f.bash"; done
+  for f in base launchd config account ssh firewall walls plan live root; do source "$UG_REPO_ROOT/core/lib/$f.bash" || fail "cannot read $f.bash"; done
   ug_compare_retry=0
   ug_core_src=$UG_REPO_ROOT/core
   ug_root_prefix=$CA_FS
@@ -631,7 +638,8 @@ ca_root() {
   CA_OUT=$CA_T/out
   CA_ERR=$CA_T/err
   CA_RC=0
-  ( ug_root_main "$mode" ) >"$CA_OUT" 2>"$CA_ERR" || CA_RC=$?
+  # ug-setup runs with set -uo pipefail; the root code runs here with the same options.
+  ( set -uo pipefail; ug_root_main "$mode" ) >"$CA_OUT" 2>"$CA_ERR" || CA_RC=$?
 }
 
 ca_assert_gone() {
@@ -1838,4 +1846,68 @@ t_40_51() {
   [[ ! -e $CA_FS/Users/$CA_NAME ]] || fail 'the refused install created a home'
   [[ ! -e $CA_FS/opt/underground/authorized_keys ]] || fail 'the refused install wrote the key folder'
   assert_eq "$before" "$(<"$CA_FS/opt/underground/record")" 'the refused install leaves the record unchanged'
+}
+
+t_40_52() {
+  ca_fixture
+  local rc=0 out err=$CA_T/err
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: ""\n  login_keys: [%s]\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  out=$(UG_CONFIG_SETUP=1 /usr/bin/ruby "$UG_REPO_ROOT/core/lib/config.rb" "$CA_CONFIG" 2>"$err") || rc=$?
+  assert_eq 78 "$rc" 'an empty account folder is refused'
+  assert_eq '' "$out" 'a refused config prints nothing on stdout'
+  assert_contains 'account.folder is empty' "$(<"$err")" 'the refused empty folder is named'
+}
+
+t_40_53() {
+  ca_fixture
+  printf 'account:\n  name: %s\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\n    - %s\n' \
+    "$CA_NAME" "$CA_USER" "$CA_KEY" "$CA_KEY" >"$CA_CONFIG"
+  local rc=0
+  ug_config_load "$CA_CONFIG" || rc=$?
+  assert_eq 0 "$rc" "repeated login key files load ($ug_config_error)"
+  assert_eq 1 "${#cfg_key_lines[@]}" 'a repeated login key file keeps one key line'
+  assert_eq "$CA_KEY_LINE" "${cfg_key_lines[0]}" 'the kept login key line is the public key'
+  assert_eq 2 "${#cfg_key_files[@]}" 'both login key file entries are kept'
+}
+
+t_40_54() {
+  ca_fixture
+  ca_load_config
+  local all line loaded agent parent i
+  printf '<plist/>\n' >"$CA_FS$CA_HOME/Library/LaunchAgents/underground.extra.plist"
+  : >"$CA_ST/firewall_loaded"
+  ug_plan_build
+  assert_eq 77 "$(ug_plan_code)" 'the loaded LaunchDaemon and extra LaunchAgent are refused'
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  loaded=0
+  agent=0
+  i=0
+  while IFS= read -r line; do
+    i=$((i + 1))
+    case $line in
+      *'LaunchDaemon underground.firewall is loaded'*) loaded=$i ;;
+      *'service file'*'underground.extra.plist'*) agent=$i ;;
+    esac
+  done <<<"$all"
+  if (( loaded == 0 || agent == 0 || loaded > agent )); then
+    fail 'the loaded LaunchDaemon refusal prints before the LaunchAgent service refusal'
+  fi
+  /bin/rm -f "$CA_ST/firewall_loaded"
+  chmod 777 "$CA_FS/Library/LaunchDaemons"
+  ug_plan_build
+  all=$(printf '%s\n' ${ug_plan_refusals[@]+"${ug_plan_refusals[@]}"})
+  parent=0
+  agent=0
+  i=0
+  while IFS= read -r line; do
+    i=$((i + 1))
+    case $line in
+      *'parent folder /Library/LaunchDaemons'*) parent=$i ;;
+      *'service file'*'underground.extra.plist'*) agent=$i ;;
+    esac
+  done <<<"$all"
+  if (( parent == 0 || agent == 0 || parent > agent )); then
+    fail 'the LaunchDaemons parent refusal prints before the LaunchAgent service refusal'
+  fi
 }

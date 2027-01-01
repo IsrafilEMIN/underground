@@ -30,19 +30,19 @@ g65_make_root() {
 
 g65_inv() {
   G65_RC=0
-  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-inventory" "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
+  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/migrate/ug-migrate" account "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
   G65_ERR=$(<"$G65_ERR_FILE")
 }
 
 g65_ev() {
   G65_RC=0
-  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
+  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/tests/evidence/ug-evidence" "$@" 2>"$G65_ERR_FILE") || G65_RC=$?
   G65_ERR=$(<"$G65_ERR_FILE")
 }
 
 g65_retire_check() {
   G65_RC=0
-  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-retire-check" "$1" <"$2" 2>"$G65_ERR_FILE") || G65_RC=$?
+  G65_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/migrate/ug-retire-check" "$1" <"$2" 2>"$G65_ERR_FILE") || G65_RC=$?
   G65_ERR=$(<"$G65_ERR_FILE")
 }
 
@@ -1363,10 +1363,10 @@ t_65_22() {
   [[ ! -e $G65/out-mode && ! -L $G65/out-mode ]] || fail 'the refused metadata restore created a target'
   assert_eq "$before" "$(tree_digest "$G65/wrong-mode")" 'the refused metadata restore changed the source'
 
-  /usr/bin/ruby -rjson -I "$UG_REPO_ROOT/core/lib" -rtransfer - "$manifest" "$owner_manifest" <<'RUBY' || fail 'cannot build the old owner manifest'
+  /usr/bin/ruby -rjson -I "$UG_REPO_ROOT/migrate" -raccount - "$manifest" "$owner_manifest" <<'RUBY' || fail 'cannot build the old owner manifest'
 src, out = ARGV
 require 'json'
-require 'transfer'
+require 'account'
 doc = JSON.parse(File.read(src))
 item = doc['items'].find { |i| i['category'] == 'data' && i['name'] == 'secret.key' }
 abort 'secret item missing' unless item
@@ -1687,7 +1687,7 @@ t_65_29() {
 
 t_65_30() {
   rp_fixture
-  printf 'docs/guide.md\ncore/lib/transfer.rb\n' >"$RP_GH/files"
+  printf 'docs/guide.md\ncore/lib/recovery.rb\n' >"$RP_GH/files"
   rp_commit
   rn_rc=0
   rn_out=$(cd "$RN_TREE" && env -u UG_RUN_DIR HOME="$UG_TMPDIR/home" PATH="$UG_TMPDIR/bin:$PATH" UG_SKIP_DOCS=1 \

@@ -1897,14 +1897,14 @@ t_62_40() {
   [[ $digest =~ ^[0-9a-f]{64}$ && -f $pair/pair.json ]] || fail 'local pair evidence is absent'
   run_start_notices
   assert_contains 'no good backup yet' "$st_notices" 'the local pair does not satisfy backup status'
-  result=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rtransfer -e '
+  result=$(/usr/bin/ruby -I "$UG_REPO_ROOT/migrate" -rrules -e '
     now = Time.now.to_i
     backup = {"sha256" => ARGV.fetch(0), "verified_at" => now, "encrypted" => true, "protected" => true}
     [{}, {"backup" => backup}, {"backup" => backup.merge("independent" => false)}].each do |data|
       begin
         UG::Transfer.check_restore(data, now)
         abort "accepted a local rollback pair"
-      rescue UG::Transfer::Error => e
+      rescue UG::Error => e
         puts "#{e.code} #{e.id}"
       end
     end
@@ -2030,11 +2030,7 @@ s="$UG_TRIAL_DATA/.local/state/ug-data/demo/sessions"
 printf 'legacy rollback journal\n' >"$s/state.db-journal" || exit 7
 echo $$ >"$TMPDIR/check.pid" || exit 8
 echo ready >"$TMPDIR/check.ready" || exit 9
-while [ ! -f "$TMPDIR/check.stop" ]; do
-  sleep 0.05
-done
-echo stopped >"$TMPDIR/check.stopped" || exit 10
-exit 0
+exec /bin/sleep 30
 SH
   chmod 555 "$path" || fail 'cannot make the torn trial check executable'
 }
@@ -2152,14 +2148,12 @@ t_62_45() {
   local child
   child=$(<"$trial_tmp/check.pid")
   [[ $child =~ ^[0-9]+$ ]] || fail "the torn trial did not report its PID: [$child]"
+  kill -0 "$child" || fail 'the torn trial exited before the interrupt'
   g62d4_send_term 'the torn migration interrupt'
-  : >"$trial_tmp/check.stop" || fail 'cannot tell the torn trial to stop'
-  local stopped=0 i
-  for ((i = 0; i < 100; i++)); do
-    if [[ -s $trial_tmp/check.stopped ]]; then stopped=1; break; fi
-    sleep 0.05
-  done
-  assert_eq 1 "$stopped" 'the torn trial stopped after the controller SIGTERM'
+  if kill -0 "$child" 2>/dev/null; then
+    kill -TERM "$child" 2>/dev/null || true
+    fail 'the torn trial survived the controller SIGTERM'
+  fi
   assert_eq trying "$(c08_state '.tools.demo.pending.stage')" 'the torn migration records the trying stage'
   assert_eq 2.0.0 "$(c08_state '.tools.demo.pending.trial_slot')" 'the torn migration records the trial slot'
   assert_eq 1.0.0 "$(c08_state '.tools.demo.accepted.version')" 'the torn migration keeps A accepted'
@@ -3216,4 +3210,52 @@ t_62_23() {
   assert_eq 3.0.0 "$(c08_state '.tools.demo.held.version')" 'the held C refusal keeps the hold'
   assert_eq "$(printf 'turn 1\nturn 2')" "$(<"$live")" 'the held C refusal keeps the live session on B'
   [[ -d $failed && ! -L $failed ]] || fail 'the held C refusal removed the preserved C work'
+}
+
+t_62_59() {
+  ug_mktemp_dir
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$UG_TMPDIR" <<'RUBY'
+require 'digest'
+require 'fileutils'
+require File.join(ARGV[0], 'lib', 'recovery')
+base = ARGV[1]
+root = File.join(base, 'root')
+home = File.join(base, 'home')
+source = File.join(base, 'source')
+sessions = File.join(source, 'sessions')
+FileUtils.mkdir_p([root, home, sessions])
+[root, home, source, sessions].each { |path| File.chmod(0o755, path) }
+payload = 'x' * (4 * 1024 * 1024)
+file = File.join(sessions, 'history')
+File.binwrite(file, payload)
+st = File.stat(file)
+entry = {
+  'path' => 'sessions/history', 'type' => 'file', 'size' => st.size, 'mode' => 0o644,
+  'uid' => st.uid, 'gid' => st.gid, 'sha256' => Digest::SHA256.hexdigest(payload)
+}
+target = File.join(base, 'target')
+File.write(target, 'keep')
+File.symlink(target, File.join(home, 'sessions'))
+rec = UG::Recovery.new(root: root, test_mode: true, home: home)
+rec.instance_variable_set(:@home, home)
+rec.instance_variable_set(:@root_mode, true)
+rec.instance_variable_set(:@in_account, false)
+rec.instance_variable_set(:@account_uid, Process.uid)
+rec.instance_variable_set(:@account_gid, Process.gid)
+begin
+  rec.copy_tree(source, [entry], home,
+                rel_paths: ['sessions'], reader: :local, writer: :account,
+                file_mode: ->(e) { e['mode'] }, max_bytes: 64 * 1024 * 1024, error_code: 1)
+  abort 'the copy accepted a symlink target'
+rescue UG::Error => error
+  abort "wrong child error #{error.code} #{error.id}: #{error.message}" unless
+    error.code == 77 && error.id == 'unsafe' &&
+    error.message == 'symlink in the data boundary at sessions; replace it with a real path'
+end
+abort 'the symlink target changed' unless File.read(target) == 'keep'
+puts 'ok'
+RUBY
+  ) || fail "the account writer symlink refusal failed: $out"
+  assert_eq ok "$out" 'a symlink target fails the account write with the child error'
 }

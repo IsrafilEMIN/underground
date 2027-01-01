@@ -26,13 +26,15 @@ umask 077
 case_name=C02.09
 proof_name=external_connection_refused
 
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/firewall.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/firewall.bash" || exit 70
 skip() {
-  printf 'skip %s %s: %s; external proof trigger: UG_FIREWALL_LAN_IP=<production Mac LAN IPv4> tests/proof-drivers/firewall-lan-client.bash <mac-lan-ipv4>\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
+  driver_skip "$case_name" "$proof_name" "$1" 'UG_FIREWALL_LAN_IP=<production Mac LAN IPv4> tests/proof-drivers/firewall-lan-client.bash <mac-lan-ipv4>'
 }
 die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
+  driver_die "$case_name" "$proof_name" "$1"
 }
 usage() {
   printf 'usage: firewall-lan-client.bash <mac-lan-ipv4>\n' >&2
@@ -52,15 +54,6 @@ case $1 in
 esac
 target=$1
 
-valid_ipv4() {
-  local ip=$1 a
-  [[ $ip =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
-  for a in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
-    [[ $a == 0 || $a != 0* ]] || return 1
-    (( 10#$a <= 255 )) || return 1
-  done
-  return 0
-}
 valid_ipv4 "$target" || usage
 
 IFS=. read -r o1 o2 o3 o4 <<<"$target"
@@ -69,12 +62,6 @@ IFS=. read -r o1 o2 o3 o4 <<<"$target"
 (( 10#$o1 >= 224 )) && reject 'target must not be multicast or reserved 224.0.0.0/4'
 (( 10#$o1 == 169 && 10#$o2 == 254 )) && reject 'target must not be link-local 169.254.0.0/16'
 (( 10#$o1 == 100 && 10#$o2 >= 64 && 10#$o2 <= 127 )) && reject 'target must not be Tailscale 100.64.0.0/10'
-
-route_reaches() {
-  local out
-  out=$(/sbin/route -n get "$1" 2>/dev/null) || return 1
-  printf '%s\n' "$out" | grep -q 'interface:'
-}
 
 [[ $(/usr/bin/uname -s 2>/dev/null) == Darwin ]] || skip 'run on macOS'
 [[ ${EUID:-$(/usr/bin/id -u)} -ne 0 ]] || skip 'run as a non-root LAN Mac account'

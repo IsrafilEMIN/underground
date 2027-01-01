@@ -329,14 +329,14 @@ g60_c02_cli_evidence() {
   G60_C02_RC=0
   G60_C02_OUT=$CA_T/g60-fw-evidence.out
   G60_C02_ERR=$CA_T/g60-fw-evidence.err
-  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" evidence "$file" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
+  ug_firewall_prod_evidence_check "$file" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
 }
 
 g60_c02_cli_probe() {
   G60_C02_RC=0
   G60_C02_OUT=$CA_T/g60-fw-probe.out
   G60_C02_ERR=$CA_T/g60-fw-probe.err
-  PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" probe --root "$CA_FS" >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
+  ( PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin"; export PATH; ug_root_prefix=$CA_FS; cfg_folder=/opt/underground; ug_trusted_owner=root; ug_firewall_prod_probe ) >"$G60_C02_OUT" 2>"$G60_C02_ERR" || G60_C02_RC=$?
 }
 
 g60_c02_cli_stat_stub() {
@@ -2504,7 +2504,7 @@ require_relative 'observe'
 module RootDuringAdmission
   def euid
     site = caller_locations(1, 1).first
-    return 0 if site.base_label == 'parse_places' && File.basename(site.path) == 'places.rb'
+    return 0 if site.base_label == 'parse_validator' && File.basename(site.path) == 'places.rb'
     super
   end
 end
@@ -2685,7 +2685,7 @@ t_60_38() {
   cs_prod_install
   cs_prod_config "file://$CS_REMOTE" main
   mkdir -m 755 "$CS_PROD/wish"
-  printf 'validators:\n  omp-native: {harness: omp, seconds: 5}\n' >>"$CS_PROD_CONFIG"
+  printf 'validators:\n  omp-native:\n    schema:\n      format: yaml\n      keys:\n        theme: string\n        model: string\n    seconds: 5\n' >>"$CS_PROD_CONFIG"
   g60_c04b_tool "$CS_PROD" "$CS_WORK" "$CS_PROD_CONFIG"
   printf '#!/bin/sh\n/usr/bin/grep -q "^theme: dark" "$1"\n' >"$G60_C04B_TOOL"
   chmod 755 "$G60_C04B_TOOL"
@@ -2990,5 +2990,20 @@ SH
   assert_eq "PATH=/usr/bin:/bin:/usr/sbin:/sbin
 program=$SV_ROOT/tools/alpha/1.0/bin/alpha" "$(<"$SV_T/run.out")" 'the runner uses an absolute tool path and system PATH'
   g60_c04c_unchanged
+}
+
+t_60_48() {
+  g60_c04c_marker
+  local tool=$SV_ROOT/tools/alpha
+  # The installer's switch link sits beside current until its rename; a reader in that window must not refuse.
+  ln -s 1.0 "$tool/.current.4242" || fail 'cannot add the installer switch link'
+  g60_c04c_restored
+  rm "$SV_CONF_CACHE/ran" && rm "$tool/.current.4242" || fail 'cannot reset the switch link case'
+  ln -s ../outside "$tool/.current.4242" || fail 'cannot add a switch link to a non-version target'
+  g60_c04c_refused 'mixed layout'
+  rm "$tool/.current.4242" && ln -s 1.0 "$tool/.current.next" || fail 'cannot add a link with a non-numeric suffix'
+  g60_c04c_refused 'mixed layout'
+  rm "$tool/.current.next" || fail 'cannot remove the non-numeric link'
+  g60_c04c_restored
 }
 

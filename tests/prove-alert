@@ -19,7 +19,7 @@ def store_token(path)
   warn 'Enter a new Sidetone token with notifications:send only (input hidden):'
   token = validate(STDIN.noecho(&:gets)&.chomp)
   File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0600) do |file|
-    abort 'Unsafe token permissions' if file.stat.mode & 077 != 0 || UG::Messages.acl_allows?(path)
+    abort 'Unsafe token permissions' if file.stat.mode & 077 != 0 || UG::Files.acl_allows?(path)
     file.write(token)
     file.fsync
   end
@@ -51,7 +51,7 @@ begin
     st = File.lstat(dir)
     abort 'Unsafe token folder' unless st.directory? && st.uid == Process.uid && (st.mode & 022).zero?
   end
-  abort 'Token folder must be private' unless (File.stat(dir).mode & 077).zero? && !UG::Messages.acl_allows?(dir)
+  abort 'Token folder must be private' unless (File.stat(dir).mode & 077).zero? && !UG::Files.acl_allows?(dir)
   path = File.join(dir, NAME)
   store_token(path) if store
   problem = UG::Messages.secret_check(path, NAME, Process.uid)

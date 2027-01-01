@@ -40,13 +40,15 @@ umask 077
 case_name=C02.07
 proof_name=restart_policy_verified_before_exposure
 
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/firewall.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/firewall.bash" || exit 70
 skip() {
-  printf 'skip %s %s: %s; external proof trigger: UG_FIREWALL_DISPOSABLE=1 tests/proof-drivers/firewall-reboot-policy.bash <restored|loader-absent|policy-dropped>\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
+  driver_skip "$case_name" "$proof_name" "$1" 'UG_FIREWALL_DISPOSABLE=1 tests/proof-drivers/firewall-reboot-policy.bash <restored|loader-absent|policy-dropped>'
 }
 die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
+  driver_die "$case_name" "$proof_name" "$1"
 }
 usage() {
   printf 'usage: firewall-reboot-policy.bash <restored|loader-absent|policy-dropped>\n' >&2
@@ -82,36 +84,6 @@ loader=/opt/underground/pf-load-production
 plist=/Library/LaunchDaemons/underground.firewall-production.plist
 [[ -f $conf && ! -L $conf ]] || skip 'the disposable production firewall config is absent'
 
-expected_rules() {
-  cat <<'EOF'
-pass in quick on lo0 all
-pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
-pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
-pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
-pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
-block return in quick proto tcp from any to any port 22
-block return in quick proto udp from any to any port 8377
-block return in quick proto tcp from any to any port 443
-block return in quick all
-EOF
-}
-normalize_rules() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
-}
-contains() {
-  case $2 in
-    *"$1"*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-line_equals() {
-  printf '%s\n' "$2" | awk -v want="$1" '
-    { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); if (line == want) found = 1 }
-    END { exit !found }
-  '
-}
 read_anchor() {
   local raw rc=0
   raw=$(root_cmd /sbin/pfctl -a com.apple/opt-underground-prod -sr 2>&1) || rc=$?
@@ -128,6 +100,7 @@ run_start_check() {
   out=$(root_cmd /bin/bash -c '
     repo=$1
     source "$repo/core/lib/base.bash" || exit 70
+source "$repo/core/lib/launchd.bash" || exit 70
     source "$repo/core/lib/firewall.bash" || exit 70
     ug_root_prefix=""
     cfg_folder=/opt/underground

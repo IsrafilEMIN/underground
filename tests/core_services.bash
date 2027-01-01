@@ -2,6 +2,15 @@ sv_write_etc() {
   cat >"$SV_T/etc.rb" <<'RUBY'
 require 'etc'
 require 'json'
+module UG
+  module Files
+    singleton_class.prepend(Module.new do
+      def known_hosts
+        super(File.join(ENV.fetch('SV_T'), 'host.pub'))
+      end
+    end)
+  end
+end
 module Etc
   class << self
     alias_method :__sv_getpwuid, :getpwuid
@@ -44,10 +53,13 @@ if ENV['SV_FAKE_UID'].to_s =~ /\A[0-9]+\z/ || ENV['SV_AGENT_UID'].to_s =~ /\A[0-
     def mode; @stat.mode; end
     def size; @stat.size; end
     def nlink; @stat.nlink; end
+    def dev; @stat.dev; end
+    def ino; @stat.ino; end
   end
-  if SV_FAKE
-    Process.define_singleton_method(:uid) { SV_FAKE }
-    Process.define_singleton_method(:euid) { SV_FAKE }
+  process_uid = SV_FAKE || ENV['SV_RECEIVER_UID']&.to_i
+  if process_uid
+    Process.define_singleton_method(:uid) { process_uid }
+    Process.define_singleton_method(:euid) { process_uid }
   end
   SV_REAL_LSTAT = File.method(:lstat)
   File.define_singleton_method(:lstat) do |path|
@@ -363,10 +375,10 @@ sv_fixture() {
   printf '127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' \
     >"$SV_ROOT/lib/known_hosts"
   chmod 444 "$SV_ROOT/lib/known_hosts"
-  printf '#!/usr/bin/ruby\nexit 0\n' >"$SV_ROOT/bin/ug-service"
-  chmod 555 "$SV_ROOT/bin/ug-service"
-  printf '#!/bin/sh\nexit 0\n' >"$SV_ROOT/bin/ug-run"
-  chmod 555 "$SV_ROOT/bin/ug-run"
+  printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' >"$SV_T/host.pub"
+  cp -R "$UG_REPO_ROOT/core/lib/." "$SV_ROOT/lib/" || fail 'cannot stage service libraries'
+  cp -R "$UG_REPO_ROOT/core/bin/." "$SV_ROOT/bin/" || fail 'cannot stage service commands'
+  chmod 555 "$SV_ROOT/bin/ug-run" "$SV_ROOT/bin/ug-service"
   printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test@example\n' \
     >"$SV_T/id_test.pub"
   printf 'PRIVATE KEY\n' >"$SV_T/id_test"
@@ -1175,8 +1187,9 @@ t_50_14() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 cfg = UG.config(ENV['SV_T'] + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 args = ARGV.dup
 sw.wait = 1
 if args[0] == '--old'
@@ -1439,8 +1452,9 @@ sv_switch_scripts() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 cfg = UG.config(ENV['SV_T'] + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 args = ARGV.dup
 sw.wait = 1
 if args[0] == '--old'
@@ -1465,7 +1479,7 @@ while args.first && args.first.start_with?('--')
 end
 action = args.shift
 begin
-  r = action == 'on' ? sw.on(args[0]) : (action == 'off' ? sw.off(args[0]) : sw.status)
+  r = action == 'on' ? sw.on(args[0]) : (action == 'off' ? sw.off(args[0]) : sw.switch.status)
   puts JSON.generate('ok' => true, 'result' => r)
 rescue UG::Error => e
   puts JSON.generate('ok' => false, 'code' => e.code, 'id' => e.id, 'message' => e.message, 'action' => e.action.to_s)
@@ -2197,7 +2211,7 @@ t_50_56() {
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource refusal tells the owner to check the resource'
@@ -2212,7 +2226,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses on ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource refusal names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource refusal tells the owner to check the resource'
@@ -2230,7 +2244,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks on ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource refusal names the held resource'
@@ -2250,7 +2264,7 @@ t_50_56() {
   rm -f "$old_disabled" "$new_plist"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" on one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits on ($out)"
   assert_eq on "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch on reports on'
   assert_eq one "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].join(",")' "$SV_DATA/services.state.json")" 'the free resource switch on recorded one enabled'
@@ -2259,7 +2273,7 @@ t_50_56() {
   rm -f "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "a missing resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the missing resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the missing resource off tells the owner to check the resource'
@@ -2274,7 +2288,7 @@ t_50_56() {
   chmod 000 "$res"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 77 "$rc" "an unreadable resource refuses off ($out)"
   assert_contains 'resource state could not be read' "$(printf '%s' "$out" | sv_jget text)" 'the unreadable resource off names the unreadable state'
   assert_contains 'check the resource' "$(printf '%s' "$out" | sv_jget do)" 'the unreadable resource off tells the owner to check the resource'
@@ -2292,7 +2306,7 @@ t_50_56() {
   /usr/bin/ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' || fail 'cannot hold the resource lock'
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   exec 9>&-
   assert_eq 75 "$rc" "a held resource blocks off ($out)"
   assert_contains 'resource still held' "$(printf '%s' "$out" | sv_jget text)" 'the held resource off names the held resource'
@@ -2311,7 +2325,7 @@ t_50_56() {
   assert_eq true "$(sv_sw_field ok)" "the reset switch on succeeds ($SV_SW_OUT)"
   : >"$SV_ST/launchctl.log"
   rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 1 --old gui/501/com.old.one --old-plist "$plist" "${SV_PROOF_FLAGS[@]}" off one 2>"$SV_T/sw.err") || rc=$?
   assert_eq 0 "$rc" "a free resource permits off ($out)"
   assert_eq off "$(printf '%s' "$out" | sv_jget state)" 'the free resource switch off reports off'
   assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["enabled"].inspect' "$SV_DATA/services.state.json")" 'the free resource switch off cleared the enabled list'
@@ -2635,6 +2649,44 @@ t_50_74() {
   [[ ! -e $marker ]] || fail 'the JSON child ran without the required guard'
 }
 
+t_50_96() {
+  sv_fixture
+  sv_parse_services 'false'
+  sv_parse_bad 78 'a false services file is refused'
+  assert_eq services-invalid "$(printf '%s' "$sv_parse_out" | sv_jget id)" 'a false services file is invalid input'
+  assert_eq 'services.yml must hold a map' "$(printf '%s' "$sv_parse_out" | sv_jget message)" 'a false services file keeps the map refusal'
+}
+
+t_50_97() {
+  sv_fixture
+  export SV_PROXY=8443
+  sv_place_prog "$SV_COMMIT" bin/run
+  sv_route_manifest "$SV_COMMIT" web /web http://127.0.0.1:8123
+  mv "$SV_B/tailscale" "$SV_B/tailscale.real"
+  cat >"$SV_B/tailscale" <<'SH'
+#!/bin/bash
+if [[ ${1:-} == serve && ${2:-} == status && ${3:-} == --json ]]; then
+  printf 'false\n'
+  exit 0
+fi
+exec "$SV_B/tailscale.real" "$@"
+SH
+  chmod 755 "$SV_B/tailscale"
+  sv_engine_run "$SV_COMMIT" 'web'
+  assert_eq true "$(printf '%s' "$sv_engine_out" | /usr/bin/ruby -rjson -e 'd=JSON.parse(STDIN.read); puts d["problems"].any?{|p| p["id"]=="service-route:web" && p["text"].include?("the tailscale serve status is malformed")}.to_s')" 'a false Serve status is reported malformed'
+  assert_eq '[]' "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["routes"].inspect' "$SV_DATA/services.applied.json")" 'a false Serve status records no route'
+}
+
+t_50_98() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -rjson -e '
+    saved = { "state" => "running", "last_confirmed" => "forged", "next_action" => "forged", "runs" => 3 }
+    puts JSON.generate(UG::Launchd.with_saved({}, saved, true))
+  ') || fail 'with_saved could not be evaluated'
+  assert_eq '{"runs":3,"start_failed":false,"timeout":false}' "$out" \
+    'saved status never supplies launchd state, confirmation or next action'
+}
+
 t_42_50() {
   local saved_tmp=${TMPDIR:-}
   TMPDIR=/private/tmp
@@ -2709,4 +2761,230 @@ t_42_57() {
   assert_contains 'PATH=/usr/bin:/bin:/usr/sbin:/sbin' "$receipt" 'clean launch sets the fixed PATH'
   [[ $receipt != *RUBYLIB* && $receipt != *NODE_PATH* && $receipt != *PYTHONPATH* && $receipt != *LD_PRELOAD* ]] ||
     fail 'hostile plugin/library search variables leaked into the verified release launch'
+}
+
+t_50_101() {
+  local out
+  out=$(/usr/bin/ruby -rtimeout - "$UG_REPO_ROOT/core" <<'RUBY'
+require 'timeout'
+require File.join(ARGV[0], 'lib', 'process')
+begin
+  status, _out, _err, timed_out = Timeout.timeout(3) do
+    UG::ChildProcess.run(['/usr/bin/true'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
+                         max_output: 65_536, stdin: 'x' * 1_048_576)
+  end
+  abort 'stdin EPIPE handling timed out' if timed_out
+  abort 'stdin EPIPE handling changed the exit status' unless status.success?
+rescue Timeout::Error
+  abort 'stdin EPIPE handling stalled'
+end
+class IO
+  alias_method :prim_write_nonblock, :write_nonblock
+  def write_nonblock(*)
+    raise Errno::EIO, 'stub'
+  end
+end
+begin
+  # The child must still be alive when the runner first writes, or the stubbed write never runs.
+  UG::ChildProcess.run(['/bin/sleep', '2'], env: { 'PATH' => '/usr/bin:/bin' }, timeout: 5,
+                       max_output: 65_536, stdin: 'x' * 1024)
+  abort 'a non-EPIPE stdin write error was swallowed'
+rescue Errno::EIO
+end
+puts 'ok'
+RUBY
+) || fail "stdin EPIPE handling failed: $out"
+  assert_eq 'ok' "$out" 'child stdin EPIPE closes the sender and other errors raise'
+}
+
+t_50_100() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+abort 'a missing process raised' unless UG::ChildProcess.stop(999_999_999, grace: 0).nil?
+class << Process
+  alias_method :prim_orig_kill, :kill
+  def kill(*)
+    raise Errno::EPERM, 'stub'
+  end
+end
+begin
+  UG::ChildProcess.stop(999_999_999, grace: 0)
+  abort 'EPERM from a process signal was swallowed'
+rescue Errno::EPERM
+  puts 'ok'
+end
+RUBY
+) || fail "signal ESRCH handling failed: $out"
+  assert_eq 'ok' "$out" 'only ESRCH is ignored when signaling a process group'
+}
+
+t_50_103() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+begin
+  UG::ChildProcess.run(['/usr/bin/true'], env: {}, timeout: 10, max_output: 100) do
+    sleep 0.3
+    raise Interrupt
+  end
+  abort 'the interrupted run returned'
+rescue Interrupt
+  puts 'ok'
+rescue StandardError => e
+  abort "the interrupt was replaced by #{e.class}: #{e.message}"
+end
+RUBY
+) || fail "an interrupted child run lost its interrupt: $out"
+  assert_eq 'ok' "$out" 'an interrupt while the child has exited unreaped reaches the caller'
+}
+
+t_50_102() {
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'process')
+status, text, = UG::ChildProcess.run(['/bin/sh', '-c', 'printf left-in-pipe'], env: {}, timeout: 10,
+                                     max_output: 100) { sleep 0.3 }
+abort "the child failed: #{status.inspect}" unless status.success?
+puts text
+RUBY
+) || fail "the final output drain failed: $out"
+  assert_eq 'left-in-pipe' "$out" 'output still in the pipe after the child exits is kept'
+}
+
+s74_service() {
+  printf '[{"name":"ask","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,'
+  printf '"argv":["%s"],"paths":["%s"],"secret_env":{"TOKEN":"api-token"},' "$1" "$1"
+  printf '"enabled":true,"held":false}]'
+}
+
+s74_prog() {
+  cat >"$SV_ROOT/prog.sh" <<'SH'
+#!/bin/sh
+printf '[%s]\n' "${TOKEN-}"
+exit 0
+SH
+  chmod 755 "$SV_ROOT/prog.sh"
+}
+
+t_74_1() {
+  sv_fixture
+  local base=$'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n'
+  sv_parse_services "${base}"$'    secret_env:\n      TOKEN: api-token\n'
+  sv_parse_ok 'a service with secret_env'
+  local token
+  token=$(printf '%s' "$sv_parse_out" |
+    /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["secret_env"]["TOKEN"]')
+  assert_eq api-token "$token" 'the secret_env map is preserved'
+  sv_parse_services "${base}"$'    secret_env:\n      TOKEN: ../escape\n'
+  sv_parse_bad 78 'an unsafe secret grant name'
+  sv_parse_services "${base}"$'    secret_env:\n      BAD-NAME: api-token\n'
+  sv_parse_bad 78 'an invalid secret environment name'
+  sv_parse_services "${base}"$'    env:\n      TOKEN: plain\n    secret_env:\n      TOKEN: api-token\n'
+  sv_parse_bad 78 'a secret_env key that repeats env'
+  sv_parse_services "${base}"$'    secret_env: [api-token]\n'
+  sv_parse_bad 78 'secret_env that is not a map'
+}
+
+t_74_4() {
+  sv_runner_fixture
+  local marker=SERVICE-SECRET-74-4
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  printf '%s\n' "$marker" >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  sv_runner_run "$svc" ask
+  assert_eq 0 "$SV_RUN_RC" "service secret env starts the service ($(<"$SV_T/run.err"))"
+  assert_eq "[$marker]" "$(<"$SV_T/run.out")" \
+    'the service receives the secret as an environment variable'
+  local state=$SV_AGENT_HOME/.local/state/underground/services/ask.json
+  local log=$SV_AGENT_HOME/.local/state/underground/log.jsonl
+  [[ $(<"$state") != *"$marker"* ]] || fail 'the service secret leaked to the service state'
+  [[ ! -e $log || $(<"$log") != *"$marker"* ]] || fail 'the service secret leaked to the log'
+}
+
+t_74_5() {
+  sv_runner_fixture
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  sv_runner_run "$svc" ask
+  assert_eq 78 "$SV_RUN_RC" 'a missing service secret key is refused'
+  assert_contains 'the service secret is missing' "$(<"$SV_T/run.err")" \
+    'the missing service secret message is shown'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started without its secret key'
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  : >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 78 "$SV_RUN_RC" 'an empty service secret key is refused'
+  assert_contains 'the service secret is empty' "$(<"$SV_T/run.err")" \
+    'the empty service secret message is shown'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with an empty secret key'
+}
+
+t_74_6() {
+  sv_runner_fixture
+  s74_prog
+  local svc
+  svc=$(s74_service "$SV_ROOT/prog.sh")
+  export SV_AS=agent
+  mkdir -p "$SV_STORE/keys" || fail 'cannot make the key store folder'
+  printf 'UNSAFE-74-6\n' >"$SV_STORE/keys/api-token"
+  chmod 644 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'an open service secret key is refused'
+  assert_contains 'the service secret is not a closed owner file' "$(<"$SV_T/run.err")" \
+    'the open key refusal names the file check'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with an open secret key'
+  chmod 600 "$SV_STORE/keys/api-token"
+  mv "$SV_STORE/keys/api-token" "$SV_T/plain-token"
+  ln -s "$SV_T/plain-token" "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'a symlinked service secret key is refused'
+  [[ ! -s $SV_T/run.out ]] || fail 'the service started with a symlinked secret key'
+  rm -f "$SV_STORE/keys/api-token"
+  chmod 777 "$SV_STORE/keys"
+  printf 'OPEN-DIR\n' >"$SV_STORE/keys/api-token"
+  chmod 600 "$SV_STORE/keys/api-token"
+  sv_runner_run "$svc" ask
+  assert_eq 77 "$SV_RUN_RC" 'a writable key store folder is refused'
+  assert_contains 'the secret key store is not safe' "$(<"$SV_T/run.err")" \
+    'the open key store refusal names the check'
+}
+
+t_74_7() {
+  sv_fixture
+  sv_place_prog "$SV_COMMIT" bin/run
+  local json
+  json=$(sv_service_json one always agent)
+  json=$(printf '%s' "$json" | /usr/bin/ruby -rjson -e '
+    d = JSON.parse(STDIN.read)
+    d["services"][0]["secret_env"] = { "TOKEN" => "api-token" }
+    puts JSON.generate(d)
+  ')
+  sv_manifest "$SV_COMMIT" "$json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  local item
+  item=$(sv_runtime_item "$SV_STORE/services-agent.json" one)
+  assert_eq api-token "$(printf '%s' "$item" | sv_jget secret_env TOKEN)" \
+    'the agent runtime manifest keeps the secret_env declaration'
+  local digest1
+  digest1=$(printf '%s' "$item" | sv_jget definition_digest)
+  json=$(printf '%s' "$json" | /usr/bin/ruby -rjson -e '
+    d = JSON.parse(STDIN.read)
+    d["services"][0]["secret_env"] = { "TOKEN" => "other-token" }
+    puts JSON.generate(d)
+  ')
+  sv_manifest "$SV_COMMIT" "$json"
+  sv_engine_run "$SV_COMMIT" 'one'
+  item=$(sv_runtime_item "$SV_STORE/services-agent.json" one)
+  assert_eq other-token "$(printf '%s' "$item" | sv_jget secret_env TOKEN)" \
+    'a changed secret_env declaration reaches the runtime manifest'
+  [[ $(printf '%s' "$item" | sv_jget definition_digest) != "$digest1" ]] ||
+    fail 'a changed secret_env declaration kept the same definition digest'
 }

@@ -6,15 +6,12 @@ umask 077
 
 case_name=C14.67
 proof_name=restored_login_requires_reauthorization
+c14_lib=$(cd -P "${BASH_SOURCE[0]%/*}/../proof-lib" && pwd -P) || exit 70
+for lib in common drivers; do
+  # shellcheck source=/dev/null
+  source "$c14_lib/$lib.bash" || { printf 'c14: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
 
-skip() {
-  printf 'skip %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
-}
-die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
-}
 usage() {
   printf 'usage: c14-restored-login.sh --restored-home DIR --evidence FILE --login-probe COMMAND\n' >&2
 }
@@ -48,16 +45,10 @@ script=${BASH_SOURCE[0]}
 [[ $script == */* ]] || script=./$script
 repo=$(cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the source tree'
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c14.67.XXXXXX") || die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 
 rc=0
-"$repo/core/bin/ug-retire-check" restore <"$evidence" >"$work/valid.out" 2>"$work/valid.err" || rc=$?
+"$repo/migrate/ug-retire-check" restore <"$evidence" >"$work/valid.out" 2>"$work/valid.err" || rc=$?
 [[ $rc == 0 ]] || die "restore evidence was not accepted: exit $rc $(<"$work/valid.err")"
 [[ $(<"$work/valid.out") == 'restore: passed' ]] || die 'restore evidence did not report a pass'
 
@@ -85,7 +76,7 @@ r[field] = true
 File.write(out, JSON.generate(doc))
 RUBY
   rc=0
-  "$repo/core/bin/ug-retire-check" restore <"$work/copied-$field.json" >"$work/copied-$field.out" 2>"$work/copied-$field.err" || rc=$?
+  "$repo/migrate/ug-retire-check" restore <"$work/copied-$field.json" >"$work/copied-$field.out" 2>"$work/copied-$field.err" || rc=$?
   [[ $rc == 76 ]] || die "$field evidence was not refused with 76: exit $rc $(<"$work/copied-$field.err")"
   [[ ! -s $work/copied-$field.out && $(<"$work/copied-$field.err") == *'unsafe restore'* ]] ||
     die "$field evidence did not name unsafe restore"
@@ -101,7 +92,7 @@ r["old_account_preserved"] = false
 File.write(out, JSON.generate(doc))
 RUBY
 rc=0
-"$repo/core/bin/ug-retire-check" restore <"$work/old-account.json" >"$work/old-account.out" 2>"$work/old-account.err" || rc=$?
+"$repo/migrate/ug-retire-check" restore <"$work/old-account.json" >"$work/old-account.out" 2>"$work/old-account.err" || rc=$?
 [[ $rc == 76 ]] || die "unpreserved old-account evidence was not refused with 76: exit $rc $(<"$work/old-account.err")"
 [[ ! -s $work/old-account.out && $(<"$work/old-account.err") == *'unsafe restore'* ]] ||
   die 'unpreserved old-account evidence did not name unsafe restore'

@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 
 UG_REPO_ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd)
+export UG_REPO_ROOT
 # shellcheck source=host/lib/exit.bash
 source "$UG_REPO_ROOT/host/lib/exit.bash" || return 1
 
@@ -64,7 +65,8 @@ ug_remove() {
   [[ -e $target || -L $target ]] || return 0
   /usr/bin/find -P "$target" -flags +uchg -exec chflags -h nouchg {} + 2>/dev/null || true
   if [[ -d $target && ! -L $target ]]; then
-    /usr/bin/find -P "$target" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+    # Restore traversal before find descends into each protected fixture.
+    /usr/bin/find -P "$target" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true
   fi
   rm -rf -- "$target" 2>/dev/null
 }

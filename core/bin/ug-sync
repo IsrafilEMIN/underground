@@ -1,24 +1,23 @@
 #!/usr/bin/ruby
 require_relative '../lib/sync'
 require_relative '../lib/source'
-require_relative '../lib/links'
 require_relative '../lib/places'
 require_relative '../lib/messages'
+require_relative '../lib/cli'
 
 module UG
   class Sync
     def initialize(config)
       @config = config
-      root = config['account']['folder']
-      @data = File.join(root, 'owner')
-      @store = File.join(root, 'config')
-      @root = root
+      @root = config['account']['folder']
+      @data = File.join(@root, 'owner')
+      @store = File.join(@root, 'config')
       @published = '/Users/Shared/underground-status/underground.json'
     end
 
     def safe_dir(path, uid, mode)
       stat = File.lstat(path)
-      return if stat.directory? && stat.uid == uid && (stat.mode & 07777) == mode && File.realpath(path) == path
+      return if stat.directory? && stat.uid == uid && (stat.mode & 0o7777) == mode && File.realpath(path) == path
       raise Error.new(77, 'unsafe', 'unsafe sync folder', 'check the installation')
     rescue SystemCallError
       raise Error.new(78, 'settings', 'missing sync folder', 'run setup first')
@@ -30,23 +29,20 @@ module UG
       unless Process.uid != 0 && Etc.getpwuid(Process.uid).name == account['owner']
         raise Error.new(2, 'refused', 'not the owner', 'run as the owner')
       end
-      safe_dir(account['folder'], 0, 0755)
-      safe_dir(@data, Process.uid, 0700)
-      safe_dir(File.dirname(@published), Process.uid, 0755)
-      File.open(File.join(@data, 'sync.lock'), File::CREAT | File::RDWR | File::NOFOLLOW, 0600) do |lock|
-        unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-          raise Error.new(75, 'busy', 'sync already running', 'try again later')
-        end
-        deliver(check)
-      end
+      safe_dir(account['folder'], 0, 0o755)
+      safe_dir(@data, Process.uid, 0o700)
+      safe_dir(File.dirname(@published), Process.uid, 0o755)
+      busy = -> { raise Error.new(75, 'busy', 'sync already running', 'try again later') }
+      Files.with_lock(File.join(@data, 'sync.lock'), busy: busy) { deliver(check) }
+    rescue Files::Unsafe
+      raise Error.new(77, 'unsafe', 'unsafe sync lock', 'check the installation')
     end
 
     def deliver(check)
       commit = result = failure = nil
-      places = nil
       recovered = false
       begin
-        safe_dir(@store, Process.uid, 0755)
+        safe_dir(@store, Process.uid, 0o755)
         current = File.join(@store, 'current')
         places = Places.new(@config, @data, @store)
         if check
@@ -55,41 +51,25 @@ module UG
           places.recover!
           recovered = places.recovered?
         end
-        current_target = nil
-        if File.symlink?(current)
-          target = File.readlink(current)
-          unless Places::COMMIT_RE.match?(target) && File.directory?(current)
-            raise Error.new(77, 'unsafe', 'invalid active version', 'check the protected store')
-          end
-          current_target = target
-        elsif File.exist?(current)
-          raise Error.new(77, 'unsafe', 'active version is not a link', 'check the protected store')
-        end
+        current_target = active_target(current)
         commit = places.source_commit(current_target) if current_target
         source = Source.new(@config, @data)
         binding = source.binding
         stored_binding = Source.read_binding(@data)
-        binding_state = Source.binding_state(binding, stored_binding)
+        state = Source.binding_state(binding, stored_binding)
         places_config = @config
-        if %w[local-git folder].include?(binding['mode'])
-          places_config = @config.merge('source_binding' => binding)
-        end
+        places_config = @config.merge('source_binding' => binding) if %w[local-git folder].include?(binding['mode'])
         places = Places.new(places_config, @data, @store)
-        previous = nil
-        if current_target
-          previous = commit if places.source_id(current_target) == UG.source_id(places_config)
-        end
-        if binding_state['requires_approval'] && !check
-          raise Error.new(78, 'source-binding', binding_refusal_text(binding_state), Source::APPROVAL_ACTION)
+        previous = commit if current_target && places.source_id(current_target) == UG.source_id(places_config)
+        if state['requires_approval'] && !check
+          raise Error.new(78, 'source-binding', binding_refusal_text(state), Source::APPROVAL_ACTION)
         end
         source.with_snapshot(previous) do |dir, version|
           result = places.deliver(dir, version, check: check)
           result['unpushed'] = source.unpushed
           commit = version
-          if !check && binding_state['status'] == 'plain-folder'
-            Source.write_binding(@data, binding)
-          end
-          result['source_binding'] = Source.binding_preview(binding, binding_state, commit: version)
+          Source.write_binding(@data, binding) if !check && state['status'] == 'plain-folder'
+          result['source_binding'] = Source.binding_preview(binding, state, commit: version)
           handoff_tools(version, places, result) unless check
         end
       rescue Error => e
@@ -97,48 +77,32 @@ module UG
       rescue StandardError
         failure = Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation')
       end
-      if !check && result
-        begin
-          # current can be a held generation, so let the engine read its commit.
-          svc = Services::Engine.new(@config, @data, @store).apply(lock: true)
-          result = result.merge('services' => svc)
-        rescue Error => e
-          raise e if e.code == 75 && e.id == 'services-busy'
-          id = e.id.to_s.empty? ? 'services-error' : e.id.to_s
-          result = result.merge('services' => {
-            'facts' => [], 'held' => [],
-            'problems' => [{ 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }]
-          })
-        end
-      elsif !check && recovered
-        begin
-          # Finish an interrupted delivery even when the next source fetch fails.
-          Services::Engine.new(@config, @data, @store).apply(lock: true)
-        rescue Error => e
-          failure ||= e
-        end
-      end
-      unless check
-        Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure)
-      end
+      finish_services(result, recovered, check) { |e| failure ||= e }
+      Messages.new(@config, @data, @published).record(commit: commit, result: result, error: failure) unless check
       raise failure if failure
       result.merge('commit' => commit, 'check' => check)
+    end
+
+    def active_target(current)
+      if File.symlink?(current)
+        target = File.readlink(current)
+        unless COMMIT_RE.match?(target) && File.directory?(current)
+          raise Error.new(77, 'unsafe', 'invalid active version', 'check the protected store')
+        end
+        target
+      elsif File.exist?(current)
+        raise Error.new(77, 'unsafe', 'active version is not a link', 'check the protected store')
+      end
     end
 
     def binding_refusal_text(state)
       return 'local source remote not approved' if state['status'] == 'approval-required'
       changes = state['changes'].is_a?(Array) ? state['changes'] : []
-      if changes.include?('mode')
-        'mode changed'
-      elsif changes.include?('source')
-        'path changed'
-      elsif changes.include?('remote')
-        'local source remote changed'
-      elsif changes.include?('branch')
-        'branch changed'
-      else
-        'binding changed'
-      end
+      return 'mode changed' if changes.include?('mode')
+      return 'path changed' if changes.include?('source')
+      return 'local source remote changed' if changes.include?('remote')
+      return 'branch changed' if changes.include?('branch')
+      'binding changed'
     end
 
     def handoff_tools(commit, places, result)
@@ -149,104 +113,118 @@ module UG
       places.clear_wish_pending
     rescue UG::Error => e
       raise unless e.id == 'wish-missing'
-      result['tool_problems'] ||= []
-      result['tool_problems'] << {
-        'id' => 'wish-missing',
-        'text' => e.message,
+      (result['tool_problems'] ||= []) << {
+        'id' => 'wish-missing', 'text' => e.message,
         'do' => e.action || 'run ug-setup to repair the wish folder, then run ug-sync'
       }
+    end
+
+    private
+
+    def finish_services(result, recovered, check)
+      return if check || !(result || recovered)
+      services = Services::Engine.new(@config, @data, @store).apply(lock: true)
+      result['services'] = services if result
+    rescue Error => e
+      raise e if result && e.code == 75 && e.id == 'services-busy'
+      if result
+        id = e.id.to_s.empty? ? 'services-error' : e.id
+        result['services'] = { 'facts' => [], 'held' => [], 'problems' => [
+          { 'id' => "services:#{id}", 'text' => e.message, 'do' => e.action || 'read the log and run: ug-sync' }
+        ] }
+      else
+        yield e
+      end
     end
   end
 end
 
+def plain_result(result, check)
+  action = check ? 'checked' : 'delivered'
+  line = "ug-sync: #{action} #{result['commit']}; placed #{result['placed'].length}, " \
+         "held #{result['held'].length}"
+  w = result['withdrawal']
+  if w.is_a?(Hash)
+    removals = w['removals'].is_a?(Array) ? w['removals'] : []
+    missing_files = w['missing'].is_a?(Array) ? w['missing'] : []
+    if removals.empty? && missing_files.empty?
+      line += '; no withdrawals'
+    else
+      parts = []
+      parts << "remove #{removals.join(', ')}" unless removals.empty?
+      restore_only, approvable = missing_files.partition { |m| m == 'tools.yml' }
+      parts << "approve missing #{approvable.join(', ')}" unless approvable.empty?
+      parts << "restore missing #{restore_only.join(', ')}" unless restore_only.empty?
+      line += "; plan #{w['plan_id']}: #{parts.join('; ')}"
+    end
+    line += "; dependents #{w['dependents'].join(', ')}" if w['dependents'].is_a?(Array) && !w['dependents'].empty?
+  end
+  b = result['source_binding']
+  if b.is_a?(Hash)
+    parts = ["source #{b['mode']}"]
+    parts << "branch #{b['branch']}" unless b['branch'].nil?
+    parts << "remote #{b['remote']}" if b['mode'] == 'local-git' && b['remote'].is_a?(String)
+    parts << "status #{b['status']}"
+    line += "; #{parts.join(', ')}"
+    if b['requires_approval'] && b['plan_id'].is_a?(String)
+      line += "; plan #{b['plan_id']}: approve with ug-setup --approve-source #{b['plan_id']}"
+    end
+  end
+  line
+end
+
 File.umask(0077)
 if ARGV == %w[help exits]
-  puts File.read(File.expand_path('../lib/exit-codes', __dir__))
+  puts UG::Result.codes_text
   exit 0
 end
-json = ARGV.delete('--json')
-check = !!ARGV.delete('--check')
+parsed = UG::CLI.parse('ug-sync', ARGV)
+json = parsed[:values][:json]
+check = parsed[:values][:check]
 begin
-  UG.invalid('--config PATH') unless ARGV.include?('--config') && ARGV.length >= 2
-  unless ARGV.size == 2 && ARGV.first == '--config'
-    raise UG::Error.new(64, 'usage', 'wrong arguments', 'use --config PATH [--check] [--json]')
+  if parsed[:error_data]
+    data = parsed[:error_data]
+    raise UG::Error.new(data[:code], data[:id], data[:text], data[:action])
   end
-  settings_path = ARGV.last
-  st = begin
-    File.lstat(settings_path)
-  rescue SystemCallError
-    nil
-  end
-  if st.nil?
-    raise UG::Error.new(78, 'host-settings', 'host settings missing', 'restore host.yml or withdraw')
-  end
+  settings_path = parsed[:values][:config]
+  st = UG::Files.lstat(settings_path, SystemCallError)
+  raise UG::Error.new(78, 'host-settings', 'host settings missing', 'restore host.yml or withdraw') if st.nil?
   unless st.file? && !st.symlink?
-    raise UG::Error.new(77, 'host-settings', 'host settings are not a plain file', 'fix what the message names; nothing was changed')
+    raise UG::Error.new(77, 'host-settings', 'host settings are not a plain file',
+                        'fix what the message names; nothing was changed')
   end
   unless st.uid == Process.euid && (st.mode & 0o022).zero?
-    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner', 'ask the owner')
+    raise UG::Error.new(77, 'host-settings', 'host settings are not owner-only host settings; ask the owner',
+                        'ask the owner')
   end
   settings = UG.yaml(settings_path)
   if settings.is_a?(Hash) && (settings.keys - ['account']).empty?
-    UG.fields(settings.fetch('account', {}), %w[name owner folder login_keys], 'account')
-    account = settings['account'].is_a?(Hash) ? settings['account'] : {}
-    folder = account.key?('folder') ? account['folder'] : '/opt/underground'
+    account = settings.fetch('account', {})
+    UG.fields(account, UG::Schema::ACCOUNT_FIELDS, 'account')
+    folder = account.fetch('folder', UG::Schema::DEFAULT_FOLDER)
     unless folder.is_a?(String) && folder.start_with?('/') && folder != '/' && !folder.include?("\0")
-      raise UG::Error.new(78, 'settings', 'account.folder is not a plain absolute path', 'correct the settings and try again')
+      raise UG::Error.new(78, 'settings', 'account.folder is not a plain absolute path',
+                          'correct the settings and try again')
     end
-    active = begin
-      File.lstat(File.join(folder, 'config', 'current'))
-      true
-    rescue SystemCallError, ArgumentError
-      false
-    end
-    if active
+    if UG::Files.lstat(File.join(folder, 'config', 'current'), SystemCallError, ArgumentError)
       raise UG::Error.new(78, 'source-missing', 'missing source', 'restore source in host.yml or withdraw')
     end
     puts(json ? JSON.generate('format' => 1, 'connected' => false) : 'ug-sync: nothing connected')
     exit 0
   end
-  result = UG::Sync.new(UG.config(ARGV.last, settings)).run(check)
+  result = UG::Sync.new(UG.config(settings_path, settings)).run(check)
   if json
     puts JSON.generate(result.merge('format' => 1))
   else
-    line = "ug-sync: #{check ? 'checked' : 'delivered'} #{result['commit']}; placed #{result['placed'].length}, held #{result['held'].length}"
-    w = result['withdrawal']
-    if w.is_a?(Hash)
-      removals = w['removals'].is_a?(Array) ? w['removals'] : []
-      missing_files = w['missing'].is_a?(Array) ? w['missing'] : []
-      if !removals.empty? || !missing_files.empty?
-        parts = []
-        parts << "remove #{removals.join(', ')}" unless removals.empty?
-        approvable = missing_files.reject { |m| m == 'tools.yml' }
-        restore_only = missing_files.select { |m| m == 'tools.yml' }
-        parts << "approve missing #{approvable.join(', ')}" unless approvable.empty?
-        parts << "restore missing #{restore_only.join(', ')}" unless restore_only.empty?
-        line += "; plan #{w['plan_id']}: #{parts.join('; ')}"
-      else
-        line += '; no withdrawals'
-      end
-      line += "; dependents #{w['dependents'].join(', ')}" if w['dependents'].is_a?(Array) && !w['dependents'].empty?
-    end
-    b = result['source_binding']
-    if b.is_a?(Hash)
-      parts = ["source #{b['mode']}"]
-      parts << "branch #{b['branch']}" unless b['branch'].nil?
-      parts << "remote #{b['remote']}" if b['mode'] == 'local-git' && b['remote'].is_a?(String)
-      parts << "status #{b['status']}"
-      line += "; #{parts.join(', ')}"
-      if b['requires_approval'] && b['plan_id'].is_a?(String)
-        line += "; plan #{b['plan_id']}: approve with ug-setup --approve-source #{b['plan_id']}"
-      end
-    end
-    puts line
+    puts plain_result(result, check)
   end
 rescue StandardError => e
   e = UG::Error.new(70, 'sync-crashed', 'sync failed unexpectedly', 'check the installation') unless e.is_a?(UG::Error)
   if json
-    puts JSON.generate('format' => 1, 'code' => e.code, 'id' => e.id, 'text' => e.message, 'do' => e.action)
+    puts JSON.generate({ 'format' => 1 }.merge(UG::Result.error_fields(e, action_key: 'do')))
   else
-    warn "ug-sync: #{e.message}; #{e.action || 'check the settings'}"
+    warn UG::Result.error_line('ug-sync', e, 'check the settings')
   end
   exit e.code
 end
+

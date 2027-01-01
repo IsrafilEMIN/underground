@@ -208,7 +208,7 @@ RUBY
 }
 
 ct_write_links_stub() {
-  cat >"$CT_ROOT/lib/links.rb" <<'RUBY'
+  cat >>"$CT_ROOT/lib/links.rb" <<'RUBY'
 module UG
   class Links
     def initialize(config); end
@@ -863,7 +863,8 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a matching refused result reaches the status'
   ct_status_no_message tools-late 'a matching refused result is not late'
   ct_status_result '{"format":1,"commit":"-","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"old refusal"}'
-  touch -t 202701010000 "$wish" || fail 'age the wish past the old refusal'
+  # Newer than the refusal result written just now, and fresh: a fixed date turns late once it passes.
+  /usr/bin/ruby -e 't = Time.now + 60; File.utime(t, t, ARGV[0])' "$wish" || fail 'age the wish past the old refusal'
   ct_status_record
   ct_status_no_message tools-refused 'a stale refusal is ignored after recovery'
   ct_status_no_message tools-late 'a recovered fresh wish is not late yet'
@@ -874,7 +875,8 @@ File.write(ARGV[0], JSON.generate({"format"=>1,"commit"=>ARGV[1],"tools"=>tools}
   ct_status_result '{"format":1,"commit":"-","at":"2026-12-26T04:00:00Z","state":"refused","tools":[],"text":"unreadable wish"}'
   ct_status_record
   assert_contains '"id":"tools-refused"' "$CT_REC" 'a fresh refusal reports even when the wish is unreadable'
-  touch -t 202701010000 "$wish" || fail 'make the unreadable wish newer than the refusal'
+  /usr/bin/ruby -e 't = Time.now + 60; File.utime(t, t, ARGV[0])' "$wish" ||
+    fail 'make the unreadable wish newer than the refusal'
   ct_status_record
   ct_status_no_message tools-refused 'a stale refusal for an unreadable wish is ignored'
   rm -f "$wish"
@@ -1701,4 +1703,46 @@ EOF
   [[ ! -e $IN47_STORE/alpha/current && ! -L $IN47_STORE/alpha/current ]] ||
     fail 'the package hook refusal activated a release'
   in47_cleanup_fixture
+}
+
+t_49_43() {
+  ug_mktemp_dir
+  local out
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" "$UG_TMPDIR" <<'RUBY'
+require 'json'
+require File.join(ARGV[0], 'lib', 'places')
+base = ARGV[1]
+root = File.join(base, 'root')
+data = File.join(root, 'owner')
+store = File.join(root, 'config')
+wish = File.join(root, 'wish')
+[root, data, store, File.join(data, 'places'), wish].each { |d| Dir.mkdir(d) unless Dir.exist?(d) }
+File.write(File.join(wish, 'tools.json'), JSON.generate('format' => 1, 'tools' => []))
+p = UG::Places.new({ 'account' => { 'name' => 'agent', 'owner' => 'owner', 'folder' => root } }, data, store)
+pending = p.send(:tools_wish_pending?)
+abort "tools_wish_pending? is not a boolean: #{pending.inspect}" unless pending == true
+p.instance_variable_set(:@wish_pending, pending)
+p.instance_variable_set(:@real_commit, '0123456789abcdef0123456789abcdef01234567')
+p.instance_variable_set(:@tools_manifest, [])
+p.define_singleton_method(:configured_source_id) { 'a' * 64 }
+path = File.join(data, 'places', '0123456789abcdef0123456789abcdef01234567.json')
+p.send(:write_manifest!, path, '0123456789abcdef0123456789abcdef01234567', {}, [], [], [])
+doc = JSON.parse(File.read(path))
+abort "manifest wish_pending is #{doc['wish_pending'].inspect}" unless doc['wish_pending'] == true
+puts 'ok'
+RUBY
+) || fail "wish pending manifest check failed: $out"
+  assert_eq 'ok' "$out" 'a present wish records wish_pending true in the places manifest'
+}
+
+t_49_44() {
+  ug_mktemp_dir
+  CT_T=$UG_TMPDIR
+  local sha
+  sha=$(ct_sha)
+  ct_validate '{"format":1,"tools":[{"name":"gh","url":"https://x.invalid/a","sha256":"'"$sha"'"}]}'
+  ct_invalid 'missing version'
+  assert_eq 'tools.yml: item 1: version must be given' \
+    "$(/usr/bin/ruby -rjson -e 'puts JSON.parse(ARGV[0])["text"]' "$CT_OUT")" \
+    'a missing version names only the item'
 }

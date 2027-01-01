@@ -70,6 +70,8 @@ t_25_23() {
   rn_fixture
   rn_test "  ug_mktemp_dir
   mkdir \"\$UG_TMPDIR/stuck\" && printf x > \"\$UG_TMPDIR/stuck/file\" && chmod 555 \"\$UG_TMPDIR/stuck\" || fail \"cannot make a read-only folder\"
+  mkdir -p \"\$UG_TMPDIR/pair/data/state\" && printf x > \"\$UG_TMPDIR/pair/data/state/file\" &&
+    chmod 644 \"\$UG_TMPDIR/pair/data/state\" \"\$UG_TMPDIR/pair/data\" \"\$UG_TMPDIR/pair\" || fail \"cannot make non-traversable snapshot folders\"
   assert_eq good \"\$(<\"\$UG_REPO_ROOT/value\")\" \"the value is good\""
   mkdir "$UG_TMPDIR/tmp"
   TMPDIR=$UG_TMPDIR/tmp rn_ci local-mac
@@ -285,7 +287,7 @@ t_25_22() {
 
 rn_evidence() {
   RN_EVIDENCE_RC=0
-  RN_EVIDENCE_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" "$@" 2>&1) || RN_EVIDENCE_RC=$?
+  RN_EVIDENCE_OUT=$(/usr/bin/ruby "$UG_REPO_ROOT/tests/evidence/ug-evidence" "$@" 2>&1) || RN_EVIDENCE_RC=$?
 }
 
 t_25_24() {
@@ -422,7 +424,7 @@ t_25_26() {
     File.write(ARGV[0], JSON.generate(raw))
   ' "$raw"
   before=$(_ug_sha256 <"$raw")
-  /usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" redact --file "$raw" --json >"$saved" 2>"$dir/err" || rc=$?
+  /usr/bin/ruby "$UG_REPO_ROOT/tests/evidence/ug-evidence" redact --file "$raw" --json >"$saved" 2>"$dir/err" || rc=$?
   assert_eq 0 "$rc" 'redaction passes'
   out=$(<"$saved")
   [[ $out != *"ghp_"* && $out != *"/private/synthetic"* ]] ||
@@ -438,7 +440,7 @@ t_25_26() {
   [[ $RN_EVIDENCE_OUT != *"ghp_"* && $RN_EVIDENCE_OUT != *"/private/synthetic"* ]] ||
     fail 'the refusal output leaked the input secret or path'
   out=$dir/written.json
-  /usr/bin/ruby "$UG_REPO_ROOT/core/bin/ug-evidence" redact --file "$raw" --out "$out" --json >"$dir/meta" 2>"$dir/err" || rc2=$?
+  /usr/bin/ruby "$UG_REPO_ROOT/tests/evidence/ug-evidence" redact --file "$raw" --out "$out" --json >"$dir/meta" 2>"$dir/err" || rc2=$?
   assert_eq 0 "$rc2" 'redaction to a file passes'
   meta=$(<"$dir/meta")
   assert_contains '"redacted":true' "$meta" 'redaction reports that it wrote a safe copy'

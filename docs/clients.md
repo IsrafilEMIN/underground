@@ -25,7 +25,7 @@ Within format 1, readers accept additive snapshot and adapter fields and keep ex
 
 ## Public adapter
 
-`ug-client` is a harness-neutral adapter over the same public primitives. It reads no settings file, private state, harness configuration, prompt or vendor policy, and needs no model, network or notification provider. It prints one JSON object on stdout for each view, with `"format":1`, `"program":"ug-client"` and `"scope":"public"` or `"agent"`. `ug-setup` installs `<root>/bin/ug-client`, `<root>/bin/ug-api` and `<root>/bin/ug-mcp`; the helper modules `core/lib/client_adapter.rb` and `core/lib/public_reader.rb` build the same views in Ruby. The existing `ug-status`, `ug-log`, `ug-switch` and `ug-run` outputs are unchanged.
+`ug-client` is a harness-neutral adapter over the same public primitives. It reads no settings file, private state, harness configuration, prompt or vendor policy, and needs no model, network or notification provider. It prints one JSON object on stdout for each view, with `"format":1`, `"program":"ug-client"` and `"scope":"public"` or `"agent"`. `ug-setup` installs `<root>/bin/ug-client`, `<root>/bin/ug-api` and `<root>/bin/ug-mcp`; the helper modules `core/lib/events.rb`, `core/lib/result.rb` and `core/lib/public_reader.rb` build the same views in Ruby. The existing `ug-status`, `ug-log`, `ug-switch` and `ug-run` outputs are unchanged.
 
 ```bash
 core/bin/ug-client status --published /Users/Shared/underground-status/underground.json
@@ -199,6 +199,141 @@ The service name and arguments must match a declared `when: on call` service for
 - The owner settings may declare an optional `alert` argv command. Public status, log and events exist without it; alert delivery keeps message text and advice and retries a queue with the same `event_id` and payload, while public events carry no text and are not queued or retried. Receivers must deduplicate repeated `event_id` deliveries or be idempotent for the same installation, problem occurrence and event kind, suppress old replayed begins after their end, and must not treat `state: ok` or a fresh status as proof of alert delivery; delivery is at least once, never exactly once.
 - Automation is the optional agent workflow feature (the omp automation extension and `com.underground.agent-automation` service) that runs scheduled triggers, approvals, templates and MCP/tool steps inside an agent session. It is separate from this journey: the public commands do not require it, a chat harness, a model provider or a notification provider, and public status/log/events are not an Automation queue or workflow engine.
 - The public journey is synchronous: read status and log, list enabled agent services and invoke a permitted on-call service. It does not start or schedule Automation runs and does not read Automation state.
+
+## Host-pinned native config validators
+
+The core has no built-in harness names or key tables. An owner can pin one generic strict checker per native config file in `host.yml` with `validators.<name>.schema`: `format` is `yaml` or `json`, and `keys` maps each allowed top-level key to its value type (`string`, `map`, `array`, `boolean`, `integer`, `any`, or a list of accepted types). The checker refuses files over 1 MiB, YAML aliases, tags and duplicate keys, duplicate JSON keys, nesting past 64 and non-string keys, runs in the same sandbox with the same timeout, and keeps exit codes `77`, `78` and `124`. A validator entry is either `schema` with optional `seconds`, or `tool`/`program`/`args` with optional `seconds`.
+
+Example data for the three clients that previously had tables in the core:
+
+```yaml
+validators:
+  omp-native:
+    schema:
+      format: yaml
+      keys:
+        advisor: any
+        autoResume: any
+        autolearn: map
+        bash: map
+        bashInterceptor: map
+        browser: map
+        colorBlindMode: any
+        commands: map
+        compaction: map
+        composer: any
+        contextFiles: array
+        dev: any
+        disabledExtensions: array
+        disabledProviders: array
+        display: map
+        doubleEscapeAction: any
+        enabledProviders: array
+        env: any
+        extensions: array
+        github: map
+        hideThinkingBlock: any
+        hooks: any
+        ida: any
+        images: map
+        inlineToolDescriptors: any
+        logging: any
+        marketplace: any
+        mcp: map
+        memories: map
+        memory: map
+        mnemopi: map
+        model: string
+        modelRole: string
+        modelRoleStorage: any
+        modelRoles: map
+        permissions: any
+        personality: any
+        plan: map
+        prewalk: map
+        providers: any
+        python: map
+        retry: map
+        shellCommandPrefix: any
+        shellMinimizer: map
+        shellPath: any
+        skills: map
+        spotlight: map
+        startup: map
+        statusLine: any
+        steeringTarget: any
+        stt: map
+        symbolPreset: any
+        task: map
+        terminal: map
+        theme: any
+        toolInterceptor: map
+        ttsr: any
+        tui: map
+        workspace: map
+        worktree: map
+  opencode-native:
+    schema:
+      format: json
+      keys:
+        $schema: string
+        agent: map
+        autoupdate: [boolean, string]
+        command: map
+        compaction: map
+        debug: boolean
+        default_agent: string
+        disable: boolean
+        disabled_providers: array
+        enabled_providers: array
+        experimental: map
+        formatter: map
+        instructions: [string, array]
+        keybind: map
+        keybinds: map
+        lsp: map
+        mcp: map
+        mode: [string, map]
+        model: string
+        permission: map
+        plugin: array
+        provider: map
+        server: map
+        share: string
+        small_model: string
+        snapshot: boolean
+        theme: string
+        tools: map
+        username: string
+        watcher: map
+  hermes-native:
+    schema:
+      format: yaml
+      keys:
+        _config_version: integer
+        agent: map
+        dashboard: map
+        extensions: map
+        llm: map
+        logging: map
+        mcp: map
+        memory: map
+        model: map
+        platforms: map
+        plugins: map
+        providers: map
+        security: map
+        server: map
+        sessions: map
+        skills: map
+        stt: map
+        telemetry: map
+        terminal: map
+        tools: map
+        tts: map
+        voice: map
+        web: map
+```
 
 ## Offline client acceptance drivers
 

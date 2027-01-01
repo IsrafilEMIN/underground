@@ -9,6 +9,9 @@ csetup_write_launchctl() {
 #!/bin/bash
 st=$CA_STATE
 printf '%s\n' "$*" >>"$st/launchctl.log"
+print_open=0
+close_print() { [ "$print_open" = 0 ] || printf '}\n'; }
+trap 'close_print' EXIT
 write_status() {
   dir="$CA_FS/Users/Shared/underground-status"
   mkdir -p "$dir"
@@ -51,12 +54,15 @@ case $1 in
           printf '%s' "$n" >"$st/tools_print_count"
           if [ "$n" -lt 2 ]; then exit 1; fi
           if [ -e "$st/tools_daemon_unrelated" ]; then
-            printf 'path = /tmp/unrelated-tools.plist\nprogram = /usr/bin/true\nusername = root\nstate = waiting\n'
+            printf 'system/underground.tools = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+            print_open=1
+            printf 'path = /tmp/unrelated-tools.plist\nprogram = /usr/bin/true\nusername = root\narguments = {\n/usr/bin/true\n}\nstate = waiting\n'
             exit 0
           fi
         fi
         [ -e "$st/tools_daemon_loaded" ] || exit 113
         printf 'system/underground.tools = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/tools_daemon_wrong_identity" ]; then
           printf 'path = /Library/LaunchDaemons/underground.tools.plist\n'
           printf 'program = /opt/underground/bin/ug-tools\n'
@@ -99,11 +105,15 @@ case $1 in
           printf '%s' "$n" >"$st/sync_system_print_count"
           if [ "$n" -lt 2 ]; then exit 1; fi
           if [ -e "$st/sync_system_unrelated" ]; then
-            printf 'path = /tmp/unrelated.plist\nprogram = /usr/bin/true\nusername = root\nstate = waiting\n'
+            printf 'system/underground.sources = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+            print_open=1
+            printf 'path = /tmp/unrelated.plist\nprogram = /usr/bin/true\nusername = root\narguments = {\n/usr/bin/true\n}\nstate = waiting\n'
             exit 0
           fi
         fi
         [ -e "$st/sync_system_loaded" ] || exit 1
+        printf 'system/underground.sources = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         printf 'print\n' >>"$st/launchctl_print_count"
         if [ -e "$st/sync_system_wrong_identity" ]; then
           printf 'path = /Library/LaunchDaemons/underground.sources.plist\n'
@@ -156,6 +166,8 @@ case $1 in
       gui/*/underground.sources)
         [ ! -e "$st/launchctl_print_fail" ] || exit 1
         [ -e "$st/sync_agent_loaded" ] || exit 1
+        printf '%s = {\n\ttype = LaunchAgent\n\tdomain = %s\n' "$2" "${2%/*}"
+        print_open=1
         printf 'print\n' >>"$st/launchctl_print_count"
         if [ -e "$st/sync_agent_wrong_identity" ]; then
           printf 'path = /Users/other/Library/LaunchAgents/underground.sources.plist\n'
@@ -227,6 +239,8 @@ case $1 in
         exit 0 ;;
       system/underground.firewall)
         [ -e "$st/firewall_loaded" ] || exit 1
+        printf 'system/underground.firewall = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall.plist\n'
@@ -250,6 +264,8 @@ case $1 in
         exit 0 ;;
       system/underground.firewall-production)
         [ -e "$st/firewall_prod_loaded" ] || exit 1
+        printf 'system/underground.firewall-production = {\n\ttype = LaunchDaemon\n\tdomain = system\n'
+        print_open=1
         if [ -e "$st/firewall_prod_running" ]; then printf 'state = running\n'; else printf 'state = waiting\n'; fi
         if [ -e "$st/firewall_prod_loaded_mismatch" ]; then
           printf 'path = /tmp/underground.firewall-production.plist\n'

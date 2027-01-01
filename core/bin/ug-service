@@ -1,23 +1,4 @@
 #!/usr/bin/ruby
-require 'json'
 require_relative '../lib/services'
 
-begin
-  raw = STDIN.read(UG::Services::Receiver::MAX_REQUEST + 1)
-  result = UG::Services::Receiver.new(raw).run
-  STDOUT.write(JSON.generate(result))
-  STDOUT.write("\n")
-  exit 0
-rescue UG::Services::Receiver::Refused => e
-  code, id = UG::Services::Receiver::FAILURES[e.reason] || [1, 'service_io']
-  out = { 'format' => 1, 'ok' => false, 'code' => code, 'id' => id, 'reason' => e.reason }
-  out['message'] = e.message if e.message != e.reason
-  out['action'] = e.action if e.action.is_a?(String) && !e.action.empty?
-  STDOUT.write(JSON.generate(out))
-  STDOUT.write("\n")
-  exit code
-rescue StandardError
-  STDOUT.write(JSON.generate('format' => 1, 'ok' => false, 'code' => 1, 'id' => 'service_io', 'reason' => 'io_error'))
-  STDOUT.write("\n")
-  exit 1
-end
+UG::Services::Receiver.main

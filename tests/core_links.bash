@@ -84,6 +84,7 @@ module Etc
       __cl_getpwuid(uid)
     end
     def getpwnam(name)
+      return Struct.new(:name, :dir, :uid).new(name, '@HOME@', Process.uid) if name == 'underground'
       return Struct.new(:name, :dir).new('owner', '@OWNER@') if name == 'owner'
       return Struct.new(:name, :dir).new('ugagent', '@LIVE@') if name == 'ugagent'
       __cl_getpwnam(name)
@@ -676,6 +677,24 @@ t_43_15() {
   chmod 755 "$CL_HOME/.ro"
 }
 
+t_43_19() {
+  cl_fixture
+  local vx="$CL_STORE/current/home/x" stub=$CL_T/undo_fail.rb
+  printf '%s\n' "require '$UG_REPO_ROOT/core/lib/links'" \
+    'module CLUndoFail; def undo_op(op); raise Errno::EBUSY if op[0] == :mkdir; super; end; end' \
+    'UG::Links::Receiver.prepend(CLUndoFail)' >"$stub"
+  mkdir "$CL_HOME/.ro"
+  chmod 555 "$CL_HOME/.ro"
+  printf '%s' "$(cl_req '{}' "$(cl_map '.ro/x' "$vx" '.new/deep/y' "$vx")")" >"$CL_T/req.json"
+  chmod 0555 "$CL_STORE_ROOT" "$CL_STORE"
+  CL_OUT=$(/usr/bin/ruby -r "$CL_T/etc_stub.rb" -r "$stub" "$UG_REPO_ROOT/core/bin/ug-link" \
+    <"$CL_T/req.json" 2>"$CL_T/recv.err") && CL_RC=0 || CL_RC=$?
+  chmod 0755 "$CL_STORE_ROOT" "$CL_STORE"
+  cl_refuse_recv 77 unsafe_conflict 'an IO failure whose undo also fails'
+  [[ -d $CL_HOME/.new/deep ]] || fail 'the stub left the created folder in place'
+  chmod 755 "$CL_HOME/.ro"
+}
+
 t_43_16() {
   cl_fixture
   local new start end
@@ -705,4 +724,34 @@ t_43_17() {
   cl_send '{}' "$(cl_map 'A' "$v" 'a/b' "$v")"
   cl_refuse_recv 77 unsafe_path 'folded overlap in the receiver'
   assert_eq 0 "$(cl_ssh_count)" 'folded path refusals never start ssh'
+}
+
+t_43_18() {
+  /usr/bin/ruby -rtmpdir -r "$UG_REPO_ROOT/core/lib/files.rb" -e '
+    Dir.mktmpdir do |dir|
+      current, tmp = %w[current staging].map { |name| File.join(dir, name) }
+      File.symlink("old", current)
+      begin
+        UG::Files.publish_link(current, "candidate", tmp) do |staged|
+          abort "published before validation" unless File.readlink(current) == "old" && File.readlink(staged) == "candidate"
+          raise Errno::EACCES
+        end
+        abort "accepted failed validation"
+      rescue Errno::EACCES
+        abort "left a staging link" if File.symlink?(tmp)
+        abort "lost previous selection" unless File.readlink(current) == "old"
+      end
+      File.symlink("foreign", tmp)
+      begin
+        UG::Files.publish_link(current, "candidate", tmp)
+        abort "overwrote another operation"
+      rescue Errno::EEXIST
+        abort "removed another link" unless File.readlink(tmp) == "foreign"
+        abort "changed current on collision" unless File.readlink(current) == "old"
+      end
+      File.unlink(tmp)
+      UG::Files.publish_link(current, "candidate", tmp)
+      abort "failed to publish" unless File.readlink(current) == "candidate" && !File.symlink?(tmp)
+    end
+  ' || fail 'atomic link replacement must clean only its own failed staging link'
 }

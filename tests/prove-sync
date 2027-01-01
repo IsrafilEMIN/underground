@@ -69,6 +69,13 @@ bundled_alert=0
 bundled_alert_path=''
 bundled_secret_path=''
 
+libs=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/proof-lib
+for lib in common ssh status alert setup work snapshot result drivers attacks; do
+  # shellcheck source=/dev/null
+  source "$libs/$lib.bash" || { printf 'prove-sync: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
+PROOF_STATUS_LABEL='published status'
+
 usage() {
   cat <<'TEXT'
 usage: tests/prove-sync --config <step1-host.yml> [--owner-alert <program> [<arg>...]]
@@ -119,116 +126,16 @@ Exit codes: 0 passed, 1 failed, 64 usage, 77 unsafe preflight, 78 settings,
 TEXT
 }
 
-die() {
-  local msg=$1 code=${2:-1}
-  printf 'FAIL: %s\n' "$msg" >&2
-  exit "$code"
-}
-
-step() {
-  printf '\n== %s ==\n' "$1"
-}
-
-ok() {
-  printf 'ok: %s\n' "$1"
-}
-
-runtime_exists() {
-  if [[ -e /Library/LaunchDaemons/underground.tools.plist || -L /Library/LaunchDaemons/underground.tools.plist ]] || /bin/launchctl print system/underground.tools >/dev/null 2>&1; then return 0; fi
-  if [[ -n ${installed_host:-} && ( -e $installed_host || -L $installed_host ) ]]; then return 0; fi
-  if [[ -n ${folder:-} ]]; then
-    if [[ -e $folder/bin || -L $folder/bin || -e $folder/lib || -L $folder/lib ]]; then return 0; fi
-  fi
-  if [[ -n ${owner_home:-} ]]; then
-    if [[ -e $owner_home/Library/LaunchAgents/underground.sources.plist || -L $owner_home/Library/LaunchAgents/underground.sources.plist ]]; then return 0; fi
-  fi
-  if [[ -n ${owner_uid:-} ]] && /bin/launchctl print "gui/$owner_uid/underground.sources" >/dev/null 2>&1; then return 0; fi
-  return 1
-}
-
-ssh_close() {
-  if (( ssh_master_open )); then
-    "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -O exit "$account_name@127.0.0.1" >/dev/null 2>&1 || true
-    ssh_master_open=0
-  fi
-}
-
 safe_remove_work() {
-  local real left name me p
   if [[ -z ${work:-} || -z ${work_real:-} || -z ${work_token:-} ]]; then return 0; fi
   if [[ ! -e $work && ! -L $work ]]; then return 0; fi
-  if [[ -L $work || ! -d $work ]]; then
-    printf 'cleanup: refusing to remove non-folder %s\n' "$work" >&2
-    return 1
-  fi
-  case $work in
-    /private/tmp/ug-prove-sync.*) ;;
-    *) printf 'cleanup: refusing unexpected path %s\n' "$work" >&2; return 1 ;;
-  esac
-  real=$(cd "$work" 2>/dev/null && pwd -P) || { printf 'cleanup: cannot resolve %s\n' "$work" >&2; return 1; }
-  if [[ $real != "$work_real" ]]; then printf 'cleanup: path changed %s\n' "$work" >&2; return 1; fi
-  me=$(/usr/bin/id -u)
-  if [[ $(/usr/bin/stat -f '%u' "$work_real") != "$me" ]]; then
-    printf 'cleanup: owner changed on %s\n' "$work_real" >&2
-    return 1
-  fi
-  if [[ ! -f $work_real/.prove-sync-owned || -L $work_real/.prove-sync-owned ]]; then
-    printf 'cleanup: ownership marker is missing in %s\n' "$work_real" >&2
-    return 1
-  fi
-  if [[ $(<"$work_real/.prove-sync-owned") != "$work_token" ]]; then
-    printf 'cleanup: ownership marker does not match in %s\n' "$work_real" >&2
-    return 1
-  fi
-  for name in remote.git checkout; do
-    p="$work_real/$name"
-    if [[ -e $p || -L $p ]]; then
-      if [[ -L $p || ! -d $p ]]; then
-        printf 'cleanup: %s is not a plain folder\n' "$p" >&2
-        return 1
-      fi
-      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: owner changed on %s\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -rf -- "$p" || return 1
-    fi
-  done
-  for name in host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts ssh.sock .prove-sync-owned; do
-    p="$work_real/$name"
-    if [[ -e $p || -L $p || -S $p ]]; then
-      if [[ -L $p ]]; then
-        printf 'cleanup: unexpected link %s\n' "$p" >&2
-        return 1
-      fi
-      if [[ ! -S $p && ! -f $p ]]; then
-        printf 'cleanup: unexpected entry %s\n' "$p" >&2
-        return 1
-      fi
-      if [[ $(/usr/bin/stat -f '%u' "$p") != "$me" ]]; then
-        printf 'cleanup: owner changed on %s\n' "$p" >&2
-        return 1
-      fi
-      /bin/rm -f -- "$p" || return 1
-    fi
-  done
-  left=$(/bin/ls -A "$work_real" 2>/dev/null) || return 1
-  if [[ -n $left ]]; then
-    printf 'cleanup: work folder %s has unexpected entries; left in place\n' "$work_real" >&2
-    return 1
-  fi
-  /bin/rmdir -- "$work_real" || return 1
+  proof_remove_work "$work" "$work_real" "$work_token" '/private/tmp/ug-prove-sync.*' .prove-sync-owned \
+    'remote.git checkout' \
+    'host.yml no-branch.yml bad-branch.yml main-branch.yml alert.sh alert-capture.jsonl private.token proof-marker forward.gate forward.gate.claimed forward.gate.result prove.log remove-sync.log remove-sync-2.log known_hosts check-withdraw.err approve-withdrawal.log' \
+    'ssh.sock' || return 1
   work=''
   work_real=''
   return 0
-}
-
-record_has_kind() {
-  local kind=$1 rc=0
-  /usr/bin/grep -Eq "^$kind " "$record" 2>/dev/null || rc=$?
-  if (( rc == 0 )); then return 0; fi
-  if (( rc == 1 )); then return 1; fi
-  die "cannot search the account record; refusing to continue" 77
 }
 
 file_has_pattern_file() {
@@ -387,52 +294,6 @@ cleanup() {
     fi
   fi
   exit "$rc"
-}
-
-g() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    "$GIT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.autocrlf=false \
-    -c commit.gpgsign=false -c user.name=proof -c user.email=proof@example.invalid "$@"
-}
-
-mode_of() {
-  /usr/bin/stat -f '%Lp' "$1"
-}
-
-uid_of() {
-  /usr/bin/stat -f '%u' "$1"
-}
-
-file_hash() {
-  /usr/bin/shasum -a 256 "$1" | /usr/bin/awk '{ print $1 }'
-}
-
-current_target() {
-  "$RUBY" -e 'puts File.readlink(ARGV[0])' "$folder/config/current"
-}
-
-short() {
-  local s=$1
-  printf '%s' "${s:0:12}"
-}
-
-shq() {
-  local s=$1
-  case $s in
-    *"'"*|*$'\n'*|*$'\r'*) die "a path for ssh is not safe to quote" 77 ;;
-  esac
-  printf "'%s'" "$s"
-}
-
-run_setup() {
-  local log=$1
-  shift
-  local rc=0
-  set +e
-  ( umask 022; "$repo/core/bin/ug-setup" "$@" ) 2>&1 | /usr/bin/tee "$log"
-  rc=${PIPESTATUS[0]}
-  set -e
-  return "$rc"
 }
 
 parse_args() {
@@ -690,30 +551,7 @@ YAML
 prepare_alert() {
   local secret_path=''
   if (( bundled_alert )); then secret_path=$bundled_secret_path; fi
-  cat >"$work/alert.sh" <<'SH' || die "cannot write the local alert capture"
-#!/bin/bash
-set -u
-umask 077
-if (($# >= 2)); then capture=$1; gate=$2; shift 2; else exit 1; fi
-if [[ -z $capture ]]; then exit 1; fi
-payload=$(/bin/cat) || exit 1
-if [[ -z $payload ]]; then exit 1; fi
-if (($#)) && [[ -e $gate && ! -L $gate ]]; then
-  event=$(printf '%s\n' "$payload" | /usr/bin/ruby -rjson -e 'begin; o = JSON.parse(STDIN.read); print o["event"].to_s; rescue StandardError; end' 2>/dev/null) || event=''
-  if [[ $event == begin ]]; then
-    if /bin/mv "$gate" "$gate.claimed" 2>/dev/null; then
-      result=0
-      printf '%s\n' "$payload" | "$@" >/dev/null 2>&1 || result=$?
-      printf '%s\n' "$result" >"$gate.result" 2>/dev/null || true
-    fi
-  fi
-fi
-printf '%s\n' "$payload" >>"$capture" || exit 1
-exit 0
-SH
-  chmod 700 "$work/alert.sh" || die "cannot make the alert capture executable"
-  : >"$work/alert-capture.jsonl" || die "cannot make the alert capture file"
-  chmod 600 "$work/alert-capture.jsonl" || die "cannot protect the alert capture file"
+  proof_install_alert_capture "$work"
   sync_config="$work/host.yml"
   PROVE_EVERY=$EVERY "$RUBY" -ryaml -e '
 require "yaml"
@@ -798,22 +636,7 @@ verify_installed() {
   if [[ ! -d $folder/config || -L $folder/config || $(mode_of "$folder/config") != 755 || $(uid_of "$folder/config") != "$owner_uid" ]]; then
     die "config store folder is not owner 755"
   fi
-  if [[ ! -d $folder/bin || -L $folder/bin || $(mode_of "$folder/bin") != 755 || $(uid_of "$folder/bin") != 0 ]]; then
-    die "installed bin folder is not root 755"
-  fi
-  for p in ug-link ug-log ug-secret ug-status ug-sync ug-tools ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp; do
-    if [[ ! -f $folder/bin/$p || -L $folder/bin/$p || $(mode_of "$folder/bin/$p") != 555 || $(uid_of "$folder/bin/$p") != 0 ]]; then
-      die "installed command $p is missing or not root 555"
-    fi
-  done
-  if [[ ! -d $folder/lib || -L $folder/lib || $(mode_of "$folder/lib") != 755 || $(uid_of "$folder/lib") != 0 ]]; then
-    die "installed lib folder is not root 755"
-  fi
-  for p in sync.rb source.rb places.rb links.rb messages.rb exit-codes known_hosts tools.rb tools-service.rb base.bash install-tool.bash services.rb switch.rb guard.rb client_adapter.rb public_reader.rb; do
-    if [[ ! -f $folder/lib/$p || -L $folder/lib/$p || $(mode_of "$folder/lib/$p") != 444 || $(uid_of "$folder/lib/$p") != 0 ]]; then
-      die "installed library $p is missing or not root 444"
-    fi
-  done
+  proof_installed_verify "$repo" "$folder" || die "installed commands or libraries do not match the manifest"
   if [[ ! -f $installed_host || -L $installed_host || $(mode_of "$installed_host") != 600 || $(uid_of "$installed_host") != "$owner_uid" ]]; then
     die "installed host.yml is not owner 600"
   fi
@@ -861,228 +684,6 @@ exit(ok ? 0 : 1)
     die "LaunchAgent underground.sources is not configured as expected"
   fi
   ok "installed state matches: owner sync, protected commands and libraries, tools daemon without a wish"
-}
-
-read_status() {
-  local rc=0
-  status_raw=$("$folder/bin/ug-status" --json 2>/dev/null) || rc=$?
-  status_rc=$rc
-  if (( rc != 0 && rc != 1 )); then return 1; fi
-  if [[ -z ${status_raw:-} ]]; then return 1; fi
-  return 0
-}
-
-status_state() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["state"].to_s'
-}
-
-status_commit() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
- fact = Array(d["facts"]).find { |f| f["name"] == "delivered commit" }
-puts(fact ? fact["text"].to_s : "")
-'
-}
-
-status_message_ids() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-puts Array(d["messages"]).map { |m| m["id"].to_s }.sort.join(",")
-'
-}
-
-status_last_run() {
-  printf '%s\n' "$status_raw" | "$RUBY" -rjson -e 'd = JSON.parse(STDIN.read); puts d["last_run"].to_s'
-}
-
-assert_status() {
-  local commit=$1 want=$2 ids=$3 st cm mid expect_rc=0
-  if ! read_status; then
-    die "published status is missing or invalid"
-  fi
-  if [[ $want == attention ]]; then expect_rc=1; fi
-  st=$(status_state) || die "cannot parse published status"
-  cm=$(status_commit) || die "cannot parse published status"
-  mid=$(status_message_ids) || die "cannot parse published status"
-  if [[ $status_rc != "$expect_rc" ]]; then
-    die "ug-status exited $status_rc, expected $expect_rc for state $want"
-  fi
-  if [[ $st != "$want" ]]; then
-    die "published status state is $st, expected $want"
-  fi
-  if [[ $cm != "$commit" ]]; then
-    die "published status delivered commit is $cm, expected $commit"
-  fi
-  if [[ $mid != "$ids" ]]; then
-    die "published status messages are [$mid], expected [$ids]"
-  fi
-}
-
-wait_status_ok() {
-  local commit=$1 deadline=$((SECONDS + WAIT_LIMIT)) st cm
-  while :; do
-    if [[ -f $published && ! -L $published ]] && read_status; then
-      st=$(status_state) || st=''
-      cm=$(status_commit) || cm=''
-      if [[ $st == ok && $cm == "$commit" && $status_rc == 0 ]]; then return 0; fi
-    fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for launchd sync to reach ok at $(short "$commit") (last state ${st:-none}, commit ${cm:-none})" 124
-    fi
-    sleep 1
-  done
-}
-
-wait_status_problem() {
-  local commit=$1 want_id=$2 deadline=$((SECONDS + WAIT_LIMIT)) st cm ids
-  while :; do
-    if read_status; then
-      st=$(status_state) || st=''
-      cm=$(status_commit) || cm=''
-      ids=$(status_message_ids) || ids=''
-      if [[ $st == attention && $cm == "$commit" && -n $ids ]]; then
-        if [[ -z $want_id || $ids == "$want_id" ]]; then return 0; fi
-      fi
-    fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for sync error ${want_id:-any} at $(short "$commit") (last state ${st:-none}, commit ${cm:-none}, messages ${ids:-none})" 124
-    fi
-    sleep 1
-  done
-}
-
-log_last_run() {
-  local rc=0 out
-  out=$("$folder/bin/ug-log" --config "$installed_host" --last 500 --json 2>/dev/null) || rc=$?
-  if (( rc != 0 )); then return 1; fi
-  printf '%s\n' "$out" | "$RUBY" -rjson -e '
-n = 0
-STDIN.each_line do |line|
-  begin
-    o = JSON.parse(line)
-    v = o["run"].to_s.to_i
-    n = v if v > n
-  rescue JSON::ParserError
-  end
-end
-puts n
-'
-}
-
-wait_for_runs() {
-  local base=$1 need=$2 deadline=$((SECONDS + WAIT_LIMIT)) cur=0
-  while :; do
-    cur=$(log_last_run) || cur=0
-    if (( cur >= base + need )); then return 0; fi
-    if (( SECONDS >= deadline )); then
-      die "timed out after ${WAIT_LIMIT}s waiting for launchd sync runs (last run $cur, need $((base + need)))" 124
-    fi
-    sleep 1
-  done
-}
-
-capture_lines() {
-  local n
-  n=$(/usr/bin/wc -l <"$work/alert-capture.jsonl") || return 1
-  printf '%s\n' "$n" | /usr/bin/tr -d ' '
-}
-
-alert_count_after() {
-  local event=$1 id=$2 from=$3
-  "$RUBY" -rjson -e '
-event, id, from, path = ARGV
-from = from.to_i
-n = 0
-idx = 0
-File.foreach(path) do |line|
-  idx += 1
-  next if idx <= from
-  line = line.strip
-  next if line.empty?
-  begin
-    o = JSON.parse(line)
-  rescue JSON::ParserError
-    exit 1
-  end
-  n += 1 if o["event"] == event && o["id"] == id
-end
-puts n
-' "$event" "$id" "$from" "$work/alert-capture.jsonl"
-}
-
-alert_summary() {
-  "$RUBY" -rjson -e '
-path = ARGV[0]
-counts = Hash.new(0)
-total = 0
-File.foreach(path) do |line|
-  line = line.strip
-  next if line.empty?
-  begin
-    o = JSON.parse(line)
-  rescue JSON::ParserError
-    warn "capture line is not JSON"
-    exit 1
-  end
-  valid = o["format"] == 1 && o["program"] == "underground" && %w[begin end].include?(o["event"]) && %w[id text do since].all? { |k| o[k].is_a?(String) }
-  unless valid
-    warn "capture line has wrong fields"
-    exit 1
-  end
-  ev = o["event"]
-  msg_id = o["id"]
-  counts["#{ev}:#{msg_id}"] += 1
-  total += 1
-end
-puts "#{total} events: " + counts.keys.sort.map { |k| "#{k}=#{counts[k]}" }.join(" ")
-' "$work/alert-capture.jsonl"
-}
-
-ssh_init() {
-  local rc=0 out
-  cp "$folder/lib/known_hosts" "$work/known_hosts" || die "cannot copy the pinned host key"
-  chmod 600 "$work/known_hosts" || die "cannot protect the known_hosts copy"
-  ssh_base=(
-    -F /dev/null
-    -i "$ssh_key"
-    -o IdentitiesOnly=yes
-    -o PreferredAuthentications=publickey
-    -o PasswordAuthentication=no
-    -o KbdInteractiveAuthentication=no
-    -o StrictHostKeyChecking=yes
-    -o UserKnownHostsFile="$work/known_hosts"
-    -o GlobalKnownHostsFile=/dev/null
-    -o HostKeyAlgorithms=ssh-ed25519
-    -o ConnectTimeout=15
-    -o ForwardAgent=no
-    -o ForwardX11=no
-    -o ClearAllForwardings=yes
-    -o ControlMaster=auto
-    -o ControlPath="$work/ssh.sock"
-    -o ControlPersist=600
-  )
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o BatchMode=yes "$account_name@127.0.0.1" /usr/bin/true >/dev/null 2>&1 || rc=$?
-  if (( rc != 0 )); then
-    if [[ -t 0 ]]; then
-      printf 'SSH login as %s needs your key passphrase; type it once:\n' "$account_name"
-      if ! "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} -o NumberOfPasswordPrompts=0 "$account_name@127.0.0.1" /usr/bin/true; then
-        die "SSH login as $account_name failed; check the step 1 login proof and key" 1
-      fi
-    else
-      die "SSH login as $account_name failed in BatchMode and no terminal is attached for a key passphrase" 1
-    fi
-  fi
-  ssh_master_open=1
-  out=$(agent_ssh "/usr/bin/id -un") || die "cannot run a command by SSH as $account_name"
-  if [[ $out != "$account_name" ]]; then
-    die "SSH command ran as unexpected user $out" 77
-  fi
-  ok "SSH login as the agent account works from the pinned host key"
-}
-
-agent_ssh() {
-  local command=$1
-  "$SSH" ${ssh_base[@]+"${ssh_base[@]}"} "$account_name@127.0.0.1" "$command"
 }
 
 agent_read_link() {
@@ -1236,15 +837,6 @@ read_only_attacks() {
   fi
   assert_status "$initial_commit" ok ""
   ok "all protected files and modes are unchanged; status still ok at the delivered commit"
-}
-
-commit_and_push() {
-  local message=$1 commit
-  g -C "$checkout" add -A || return 1
-  g -C "$checkout" commit -q -m "$message" || return 1
-  g -C "$checkout" push -q origin next || return 1
-  commit=$(g -C "$checkout" rev-parse HEAD) || return 1
-  printf '%s\n' "$commit"
 }
 
 push_delivery() {

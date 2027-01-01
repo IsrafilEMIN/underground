@@ -21,12 +21,6 @@ c13_require_placed_file "$UG_PROOF_PLACED_FILE" 'placed file'
   c13_skip 'UG_PROOF_SERVICE is not an enabled permitted on-call service'
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-01.XXXXXX") || c13_die 'cannot make the proof work folder'
-cleanup() {
-  if [[ -n ${work:-} && -d $work && $work == "${TMPDIR:-/tmp}"/ug-c13-01.* ]]; then
-    chmod -R u+rwx -- "$work" 2>/dev/null || true
-    rm -rf -- "$work" 2>/dev/null || true
-  fi
-}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP

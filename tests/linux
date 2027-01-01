@@ -18,7 +18,7 @@ while IFS= read -r file; do
   case $file:$first in
     *.md:* | *.conf:* | *.yml:* | .gitignore:* | .github/CODEOWNERS:* | VERSIONS:* | \
       host/facts:* | host/lib/exit-codes:* | host/services:* | host/requirements:* | host/backup-paths:* | host/agent/secret-pattern:* | tests/places:* | tests/breaks/edits:* | \
-      core/lib/exit-codes:*) continue ;;
+      core/lib/exit-codes:* | core/lib/install-manifest:*) continue ;;
     *.bash:* | *:'#!/bin/bash' | *:'#!/bin/bash -p' | *:'#!/usr/bin/env bash' | *:'#!/bin/sh' | *:'# shellcheck shell=bash' | host/agent/zsh/*:* | .agents/skills/*/scripts/stubs/*:*)
       shell_files+=("$file")
       command=(bash -n "$file")
@@ -29,6 +29,19 @@ while IFS= read -r file; do
       ;;
     *.mjs:*) command=(node --check "$file") ;;
     *.ts:*) command=(node -e 'require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$file") ;;
+    core/lib/launchd/underground.sources*.plist:*)
+      command=(python3 -c 'import plistlib, sys
+data = open(sys.argv[1], "rb").read()
+assert data.count(b"@EVERY@") == 1
+assert plistlib.loads(data.replace(b"@EVERY@", b"60"))["StartInterval"] == 60' "$file")
+      ;;
+    *.json:*) command=(python3 -m json.tool "$file") ;;
+    tests/evidence/clients:*) command=(awk '!/^[a-z][a-z0-9_-]*$/ || seen[$0]++ {exit 1}' "$file") ;;
+    tests/proof-lib/cases/*.tsv:*)
+      command=(awk -F '\t' 'NR == 1 {width=NF; if ($1!="id" || width<5) exit 1}
+        NF!=width || !$1 || seen[$1]++ {exit 1}
+        END {if (NR<2) exit 1}' "$file")
+      ;;
     *.plist:*) command=(python3 -c 'import plistlib, sys; plistlib.load(open(sys.argv[1], "rb"))' "$file") ;;
     *)
       bad "$file: this check does not know its file type; add it to tests/linux"

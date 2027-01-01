@@ -161,6 +161,15 @@ t_52_6() {
   local out rc=0 raw root before after exits
   cm_record err fetch-failed 'source failed token=PRIVATE51' 'check the network' 69
   assert_eq 0 "$CM_rc" 'publish a fault for the public adapter'
+  local reader
+  for reader in ug-client ug-api; do
+    rc=0
+    out=$("$CM_CORE/bin/$reader" events --published "$CM_PUB" --cursor 0 --all 2>"$CM_T/conflict.err") || rc=$?
+    assert_eq 64 "$rc" "$reader refuses a cursor with --all"
+    assert_eq '' "$out" "$reader does not send history on conflicting options"
+    assert_contains 'use either --cursor or --all, not both' "$(<"$CM_T/conflict.err")" "$reader explains the conflict"
+  done
+  rc=0
   out=$(env -i HOME="$CM_T/client" PATH="$CM_CORE/bin:/usr/bin:/bin" "$CM_CORE/bin/ug-client" status --published "$CM_PUB") || rc=$?
   assert_eq 1 "$rc" 'adapter status exits 1 for attention'
   /usr/bin/ruby -rjson -e '
@@ -390,14 +399,14 @@ t_52_8() {
     raw = JSON.parse(ARGV.fetch(1))
     view = JSON.parse(ARGV.fetch(2))
     abort unless raw.values_at("format", "program") == [1, "underground"]
-    view_from_raw = UG::ClientAdapter.status_view(raw)
+    view_from_raw = UG::Events.status_view(raw)
     abort unless view_from_raw.reject { |k, _| k == "age_seconds" } == view.reject { |k, _| k == "age_seconds" }
-    abort unless UG::ClientAdapter.events_view([]) ==
+    abort unless UG::Events.events_view([]) ==
       {"format" => 1, "program" => "ug-client", "view" => "events", "scope" => "public", "count" => 0, "last_cursor" => nil, "events" => []}
-    abort unless UG::ClientAdapter.log_view([]).values_at("view", "count") == ["log", 0]
-    abort unless UG::ClientAdapter.services_view({"enabled" => ["ask"], "result" => {"format" => 1}}).values_at("view", "scope", "enabled") ==
+    abort unless UG::Events.log_view([]).values_at("view", "count") == ["log", 0]
+    abort unless UG::Events.services_view({"enabled" => ["ask"], "result" => {"format" => 1}}).values_at("view", "scope", "enabled") ==
       ["services", "agent", ["ask"]]
-  ' "$CM_CORE/lib/client_adapter.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
+  ' "$CM_CORE/lib/events.rb" "$raw" "$base" || fail 'adapter helper and CLI views stay compatible and neutral'
 }
 
 t_52_9() {
@@ -798,16 +807,25 @@ t_52_12() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   omp-native:
-    harness: bogus
+    schema:
+      format: xml
+      keys: {}
 YAML
   ct_sync_run --check
-  assert_eq 78 "$CT_RC" "an invalid host harness name is refused: $CT_OUT"
-  assert_contains 'validators.omp-native' "$CT_OUT" 'the invalid harness validator is named'
+  assert_eq 78 "$CT_RC" "an invalid validator schema format is refused: $CT_OUT"
+  assert_contains 'validators.omp-native' "$CT_OUT" 'the invalid validator schema is named'
   cp "$CT_DIR/host-base.yml" "$CT_CONFIG" || fail 'restore the host config'
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   omp-native:
-    harness: omp
+    schema:
+      format: yaml
+      keys:
+        theme: string
+        model: string
+        modelRoles: map
+        memory: map
+        extensions: array
     seconds: 5
 YAML
   cat >"$CT_REPO/omp-config.yml" <<'YAML'
@@ -877,7 +895,16 @@ t_52_13() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   opencode-native:
-    harness: opencode
+    schema:
+      format: json
+      keys:
+        $schema: string
+        theme: string
+        model: string
+        provider: map
+        instructions: [string, array]
+        plugin: array
+        permission: map
     seconds: 5
 YAML
   cat >"$CT_REPO/opencode-config.json" <<'JSON'
@@ -939,7 +966,13 @@ t_52_14() {
   cat >>"$CT_CONFIG" <<'YAML'
 validators:
   hermes-native:
-    harness: hermes
+    schema:
+      format: yaml
+      keys:
+        _config_version: integer
+        agent: map
+        model: map
+        telemetry: map
 YAML
   cat >"$CT_REPO/hermes-config.yaml" <<'YAML'
 # Hermes keeps this comment
@@ -1156,4 +1189,65 @@ t_52_19() {
       fail "the Hermes proof driver failed ($rc): $out"
       ;;
   esac
+}
+
+t_52_20() {
+  ug_mktemp_dir
+  local schema=$UG_TMPDIR/schema.json config=$UG_TMPDIR/config.json out
+  printf '{"format":"json","keys":{"a":"string"}}\n' >"$schema" || fail 'cannot write validator schema'
+  printf '{"a":1,"z":2}\n' >"$config" || fail 'cannot write validator config'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rschema -e '
+    begin
+      UG::Schema.validate_config(UG::Files.strict_json(File.read(ARGV[0])), ARGV[1])
+      puts "accepted"
+    rescue UG::Schema::Invalid => error
+      puts "#{error.reason} #{error.path.inspect}"
+    end
+  ' "$schema" "$config")
+  assert_eq 'type ["a"]' "$out" 'validate_config checks unknown and type per key'
+}
+
+t_52_22() {
+  cc_guard_fixture
+  local out
+  out=$(cc_guard_ruby walls) || fail "the guard wall check failed: $out"
+  assert_eq 'ok' "$out" 'a safe guard wall chain passes'
+  out=$(/usr/bin/ruby - "$UG_REPO_ROOT/core" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'paths')
+abort 'the safe parent chain returned a value' unless UG::Paths.chain_problem('/usr/bin/true', uids: [0], acl: false).nil?
+puts 'ok'
+RUBY
+) || fail "the safe parent chain check failed: $out"
+  assert_eq 'ok' "$out" 'a safe parent chain returns nil'
+}
+
+cc_private_tree_result() {
+  /usr/bin/ruby - "$UG_REPO_ROOT/core" "$1" <<'RUBY'
+require File.join(ARGV[0], 'lib', 'paths')
+error = ->(reason, path, _st) { raise "#{reason}: #{path}" }
+begin
+  UG::Paths.verify_private_tree!(ARGV[1], error: error)
+  puts 'ok'
+rescue StandardError => e
+  puts e.message
+end
+RUBY
+}
+
+t_52_21() {
+  ug_mktemp_dir
+  local root=$UG_TMPDIR/tree file=$UG_TMPDIR/tree/rules.json out mode
+  mkdir -m 700 "$root" || fail 'cannot make the private tree'
+  printf '{}\n' >"$file" || fail 'cannot write the private file'
+  for mode in 400 500; do
+    chmod "$mode" "$file" || fail "cannot set private file mode $mode"
+    out=$(cc_private_tree_result "$root") || fail "private tree check crashed: $out"
+    assert_eq 'ok' "$out" "private tree mode $mode is accepted"
+  done
+  for mode in 000 100; do
+    chmod "$mode" "$file" || fail "cannot set private file mode $mode"
+    out=$(cc_private_tree_result "$root") || fail "private tree check crashed: $out"
+    assert_contains 'mode:' "$out" "private tree mode $mode is refused"
+  done
+  chmod 400 "$file" || fail 'cannot restore the private file mode'
 }

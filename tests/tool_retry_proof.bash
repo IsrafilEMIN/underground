@@ -33,3 +33,30 @@ t_49_30() {
   trp_check "${second/2.0.0/3.0.0}" 1 'active_version is not 2.0.0'
   trp_check '{' 1 'attempt 2 is not valid JSON'
 }
+
+t_49_45() {
+  local old=1111111111111111111111111111111111111111 new=2222222222222222222222222222222222222222 rc=0 out
+  ug_mktemp_dir
+  mkdir -p "$UG_TMPDIR/root/tools" || fail 'cannot make the tools folder'
+  printf '{"state":"done","commit":"%s"}\n' "$old" >"$UG_TMPDIR/old.json"
+  printf '{"state":"working","commit":"%s"}\n' "$new" >"$UG_TMPDIR/new.json"
+  : >"$UG_TMPDIR/reads"
+  out=$(
+    source "$UG_REPO_ROOT/tests/prove-tools" || exit 90
+    folder=$UG_TMPDIR/root
+    published=$UG_TMPDIR/none.json
+    TOOLS_WAIT=2
+    : >"$folder/tools/result.json"
+    # Each read sees the next publication: the old done result, then the new working one.
+    result_get() {
+      local n
+      n=$(/usr/bin/wc -l <"$UG_TMPDIR/reads")
+      printf 'x\n' >>"$UG_TMPDIR/reads"
+      if (( n % 2 == 0 )); then json_field "$UG_TMPDIR/old.json" "$1"; else json_field "$UG_TMPDIR/new.json" "$1"; fi
+    }
+    daemon_log_tail() { :; }
+    wait_result_commit "$new" done 2>&1
+  ) || rc=$?
+  [[ $rc != 0 ]] || fail "a done state from the old result was paired with the new commit ($out)"
+  assert_contains 'timed out' "$out" 'the wait keeps waiting for a done result of the new commit'
+}

@@ -1367,9 +1367,9 @@ exec /usr/bin/stat "$@"
 SH
   chmod +x "$CA_T/cli-bin/stat" || fail 'cannot make the CLI stat stand-in executable'
   local cli_rc=0 cli_out=$CA_T/cli-probe.out cli_err=$CA_T/cli-probe.err
-  PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" probe --root "$CA_FS" >"$cli_out" 2>"$cli_err" || cli_rc=$?
-  assert_eq 0 "$cli_rc" "the ug-firewall probe command accepts the fixture ($(<"$cli_err"))"
-  assert_eq "$want" "$(<"$cli_out")" 'the ug-firewall probe command prints the production report'
+  ( PATH="$CA_T/cli-bin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin"; export PATH; ug_root_prefix=$CA_FS; cfg_folder=/opt/underground; ug_trusted_owner=root; ug_firewall_prod_probe ) >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the production probe accepts the fixture ($(<"$cli_err"))"
+  assert_eq "$want" "$(<"$cli_out")" 'the production probe prints the production report'
 }
 
 t_51_22() {
@@ -1384,9 +1384,9 @@ t_51_22() {
   cfw_evidence_valid >"$base" || fail 'cannot write the valid production evidence'
   cfw_assert_evidence 0 '' "$base" 'the complete production evidence'
   local cli_rc=0 cli_out=$CA_T/cli-evidence.out cli_err=$CA_T/cli-evidence.err
-  /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" evidence "$base" >"$cli_out" 2>"$cli_err" || cli_rc=$?
-  assert_eq 0 "$cli_rc" "the ug-firewall evidence command accepts the evidence ($(<"$cli_err"))"
-  assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$cli_out")" 'the ug-firewall evidence command prints the acceptance line'
+  ug_firewall_prod_evidence_check "$base" >"$cli_out" 2>"$cli_err" || cli_rc=$?
+  assert_eq 0 "$cli_rc" "the evidence verifier accepts the evidence ($(<"$cli_err"))"
+  assert_eq 'production firewall evidence accepted; nothing was changed' "$(<"$cli_out")" 'the evidence verifier prints the acceptance line'
   sed -E '/^rule pass /s/ port ([0-9]+)$/ port = \1 keep state/' "$base" >"$CA_T/evidence-raw"
   cfw_assert_evidence 0 '' "$CA_T/evidence-raw" 'production rules normalized from pfctl output'
   cfw_evidence_valid unavailable >"$CA_T/evidence-no6"
@@ -1924,4 +1924,183 @@ t_51_30() {
   assert_contains 'restore firewall before exposure' "$(<"$CFW_ERR")" 'the unreadable production start check says to restore the firewall'
   [[ -e $CA_ST/firewall_prod_loaded ]] || fail 'the unreadable production start check leaves the daemon loaded'
   if grep -q '^enable ' "$CA_ST/launchctl.log"; then fail 'no step auto-enables the production firewall daemon'; fi
+}
+
+t_51_31() {
+  ca_fixture
+  ca_load_config
+  local calls=0 base spoof args truncated
+  mkdir -p "$CA_T/fwbin" || fail 'cannot make the firewall print stub folder'
+  cat >"$CA_T/fwbin/launchctl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CA_STATE/fw_print_calls"
+[ "$1" = print ] && [ "$2" = system/underground.firewall ] || exit 2
+cat "$CA_STATE/fw_print"
+SH
+  chmod 755 "$CA_T/fwbin/launchctl" || fail 'cannot make the firewall print stub executable'
+  : >"$CA_ST/fw_print_calls"
+  fw_put() { printf '%s\n' "$1" >"$CA_ST/fw_print" || fail 'cannot write the firewall print fixture'; }
+  fw_expect() {
+    local want="$1" what="$2" rc=0 saved="$PATH"
+    calls=$((calls + 1))
+    PATH=$CA_T/fwbin:$PATH
+    ug_firewall_loaded_check >/dev/null 2>&1 || rc=$?
+    PATH=$saved
+    if [[ $want == accept ]]; then
+      assert_eq 0 "$rc" "$what is accepted"
+    else
+      assert_eq 1 "$rc" "$what is refused"
+    fi
+  }
+  fw_refuse() {
+    local what="$1" old="$2" new="$3" text="$base"
+    [[ $text == *"$old"* ]] || fail "the firewall print fixture lacks $what"
+    fw_put "${text/$old/$new}"
+    fw_expect refuse "$what"
+  }
+  base=$(printf '%s\n' \
+    'system/underground.firewall = {' \
+    $'\tevent triggers = {' \
+    $'\t\tlabel => {' \
+    $'\t\t\tstate = active' \
+    $'\t\t}' \
+    $'\t}' \
+    $'\tactive count = 0' \
+    $'\tmetadata = {}' \
+    $'\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
+    $'\ttype = LaunchDaemon' \
+    $'\tstate = waiting' \
+    $'\tdomain = system' \
+    $'\tpid = 4242' \
+    $'\truns = 7' \
+    $'\tlast exit code = 0' \
+    $'\tprogram = /opt/underground/pf-load' \
+    $'\targuments = {' \
+    $'\t\t/opt/underground/pf-load' \
+    $'\t\t--root' \
+    $'\t\t/opt/underground' \
+    $'\t}' \
+    $'\tenvironment = {' \
+    $'\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin' \
+    $'\t\tNAME => {value}' \
+    $'\t}' \
+    $'\tresource coalition = {' \
+    $'\t\ttype = resource' \
+    $'\t\tid = 1234' \
+    $'\t}' \
+    $'\tnested = {' \
+    $'\t\tstate = active' \
+    $'\t\tpid = 9999' \
+    $'\t\truns = 99' \
+    $'\t\tprogram = /tmp/nested-program' \
+    $'\t\tpath = /tmp/nested.plist' \
+    $'\t}' \
+    $'\tjetsam coalition = {' \
+    $'\t\ttype = jetsam' \
+    $'\t\tid = 5678' \
+    $'\t}' \
+    $'\tusername = root' \
+    $'\tuid = 0' \
+    '}')
+  fw_put "$base"
+  fw_expect accept 'the captured matching root firewall daemon'
+  assert_eq 'print system/underground.firewall' "$(<"$CA_ST/fw_print_calls")" 'the isolated launchctl stub served the loaded job print'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd - "$CA_ST/fw_print" <<'RUBY' || fail 'UG::Launchd.parse does not keep the top-level job fields'
+info = UG::Launchd.parse(File.read(ARGV.fetch(0)))
+want = {
+  'loaded' => true,
+  'state' => 'waiting',
+  'pid' => 4242,
+  'runs' => 7,
+  'last_exit' => 0,
+  'program' => '/opt/underground/pf-load',
+  'path' => '/Library/LaunchDaemons/underground.firewall.plist'
+}
+want.each { |key, value| abort "parse #{key}=#{info[key].inspect}" unless info[key] == value }
+RUBY
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd <<'RUBY' || fail 'UG::Launchd.parse mishandles flat braces or a malformed rooted output'
+flat = UG::Launchd.parse("program = {}\nruns = 7\n")
+abort "flat program/runs parse: #{flat.inspect}" unless flat['loaded'] == true && flat['program'] == '{}' && flat['runs'] == 7
+broken = UG::Launchd.parse("system/underground.firewall = {\n\tstate = waiting\n")
+abort "malformed rooted parse: #{broken.inspect}" unless broken['loaded'].nil? && broken['state'].nil?
+RUBY
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlaunchd <<'RUBY' || fail 'UG::Launchd.parse rejects rooted scalar braces or loses the program'
+[
+  "system/underground.firewall = {\n\tpid = 2025\n\tprogram = /tmp/{x}\n\tstate = running\n}\n",
+  "system/underground.firewall = {\n\tprogram = /tmp/{x}\n\tstate = running\n\tpid = 2025\n}\n"
+].each do |text|
+  got = UG::Launchd.parse(text)
+  abort "rooted brace parse: #{got.inspect}" unless got['loaded'] == true && got['pid'] == 2025 && got['state'] == 'running' && got['program'] == '/tmp/{x}'
+end
+RUBY
+  fw_refuse 'changed top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchAgent\n'
+  fw_refuse 'changed top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /tmp/underground.firewall.plist\n'
+  fw_refuse 'changed top-level program' $'\tprogram = /opt/underground/pf-load\n' $'\tprogram = /tmp/other-loader\n'
+  fw_refuse 'changed top-level domain' $'\tdomain = system\n' $'\tdomain = gui/501\n'
+  fw_refuse 'changed top-level argument value' $'\t\t/opt/underground\n' $'\t\t/tmp\n'
+  fw_refuse 'an extra top-level argument' $'\t\t--root\n' $'\t\t--root\n\t\t--extra\n'
+  fw_refuse 'changed top-level root user' $'\tusername = root\n' $'\tusername = nobody\n'
+  fw_refuse 'changed top-level root uid' $'\tuid = 0\n' $'\tuid = 501\n'
+  fw_refuse 'duplicated top-level type' $'\ttype = LaunchDaemon\n' $'\ttype = LaunchDaemon\n\ttype = LaunchDaemon\n'
+  fw_refuse 'duplicated top-level path' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n' $'\tpath = /Library/LaunchDaemons/underground.firewall.plist\n\tpath = /Library/LaunchDaemons/underground.firewall.plist\n'
+  fw_refuse 'duplicated top-level program' $'\tprogram = /opt/underground/pf-load\n' $'\tprogram = /opt/underground/pf-load\n\tprogram = /opt/underground/pf-load\n'
+  fw_refuse 'duplicated top-level domain' $'\tdomain = system\n' $'\tdomain = system\n\tdomain = system\n'
+  fw_refuse 'duplicated top-level username' $'\tusername = root\n' $'\tusername = root\n\tusername = root\n'
+  fw_refuse 'duplicated top-level uid' $'\tuid = 0\n' $'\tuid = 0\n\tuid = 0\n'
+  args=$'\targuments = {\n\t\t/opt/underground/pf-load\n\t\t--root\n\t\t/opt/underground\n\t}\n'
+  fw_refuse 'duplicated top-level arguments' "$args" "$args$args"
+  truncated=${base%?}
+  [[ $truncated != "$base" ]] || fail 'the firewall print fixture has no closing root'
+  fw_put "$truncated"
+  fw_expect refuse 'a truncated root brace'
+  fw_refuse 'an unclosed nested coalition' $'\t\ttype = resource\n\t\tid = 1234\n\t}\n' $'\t\ttype = resource\n\t\tid = 1234\n'
+  fw_refuse 'an extra closing brace' $'\tuid = 0\n}' $'\tuid = 0\n\t}\n}'
+  spoof=$(printf '%s\n' \
+    'system/underground.firewall = {' \
+    $'\tactive count = 0' \
+    $'\tspoof = {' \
+    $'\t\tpath = /Library/LaunchDaemons/underground.firewall.plist' \
+    $'\t\tprogram = /opt/underground/pf-load' \
+    $'\t\ttype = LaunchDaemon' \
+    $'\t\tdomain = system' \
+    $'\t\tusername = root' \
+    $'\t\tuid = 0' \
+    $'\t\targuments = {' \
+    $'\t\t\t/opt/underground/pf-load' \
+    $'\t\t\t--root' \
+    $'\t\t\t/opt/underground' \
+    $'\t\t}' \
+    $'\t}' \
+    $'\tstate = waiting' \
+    '}')
+  fw_put "$spoof"
+  fw_expect refuse 'a spoofed nested-only identity'
+  assert_eq "$calls" "$(wc -l <"$CA_ST/fw_print_calls" | tr -d ' ')" 'the isolated matcher exercised launchctl once per fixture'
+  if grep -qvxF 'print system/underground.firewall' "$CA_ST/fw_print_calls"; then fail 'the matcher used an unexpected launchctl request'; fi
+}
+
+t_51_32() {
+  ug_mktemp_dir
+  local tree=$UG_TMPDIR/fw out order=$UG_TMPDIR/order err=$UG_TMPDIR/err rc=0 lib
+  mkdir -p "$tree/bin" "$tree/lib" || fail 'cannot make the firewall tree'
+  tree=$(cd "$tree" && pwd -P) || fail 'cannot resolve the firewall tree'
+  cp "$UG_REPO_ROOT/core/bin/ug-firewall" "$tree/bin/ug-firewall" || fail 'cannot copy ug-firewall'
+  for lib in base launchd firewall; do
+    printf 'printf "%s\\n" >>%q\n' "$lib" "$order" >"$tree/lib/$lib.bash" ||
+      fail "cannot write the $lib library"
+  done
+  printf 'ug_firewall_prod_rules() { printf "rules\\n"; }\n' >>"$tree/lib/firewall.bash" ||
+    fail 'cannot define the rules stub'
+  out=$(/bin/bash "$tree/bin/ug-firewall" policy 2>"$err") || rc=$?
+  assert_eq 0 "$rc" "the firewall script succeeds ($(<"$err"))"
+  assert_eq $'base\nlaunchd\nfirewall' "$(<"$order")" \
+    'the firewall libraries are sourced in base, launchd, firewall order'
+  assert_eq rules "$out" 'the firewall policy command calls the rules function'
+  : >"$order" || fail 'cannot clear the source order log'
+  /bin/rm -f "$tree/lib/firewall.bash" "$tree/lib/launchd.bash" || fail 'cannot remove the firewall libraries'
+  rc=0
+  out=$(/bin/bash "$tree/bin/ug-firewall" policy 2>"$err") || rc=$?
+  assert_eq 70 "$rc" 'a missing firewall library exits 70'
+  assert_contains "cannot read $tree/lib/firewall.bash" "$(<"$err")" 'the check order reads base, firewall, launchd'
+  assert_eq '' "$(<"$order")" 'no library is sourced before all checks pass'
 }

@@ -299,7 +299,8 @@ t_61_4() {
 
 t_61_5() {
   ug_mktemp_dir
-  local base=$UG_TMPDIR/g61-c05-root
+  local base
+  base=$(cd "$UG_TMPDIR" && pwd -P)/g61-c05-root || fail 'cannot resolve the guard fixture root'
   local bin=$base/bin approval=$base/owner/withdrawal-approval.json state=$base/owner/services.state.json
   local installer=$bin/ug-install-tool out before installer_before approval_before state_before
   mkdir -p "$base/config" "$base/owner" "$base/tools" "$bin" || fail 'cannot make the guard fixture'

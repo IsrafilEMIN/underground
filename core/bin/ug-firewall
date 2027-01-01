@@ -2,57 +2,26 @@
 set -uo pipefail
 PATH=${PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 export PATH
-self=${BASH_SOURCE[0]}
-case $self in
-  */*) bindir=${self%/*} ;;
-  *) bindir=. ;;
-esac
+bindir=${BASH_SOURCE[0]%/*}
+[[ $bindir != "${BASH_SOURCE[0]}" ]] || bindir=.
 src=$(cd "$bindir/.." 2>/dev/null && pwd -P) || { printf 'ug-firewall: cannot find the program tree\n' >&2; exit 70; }
 ug_core_src=$src
-[[ -f $src/lib/base.bash && ! -L $src/lib/base.bash ]] || { printf 'ug-firewall: cannot read %s\n' "$src/lib/base.bash" >&2; exit 70; }
-[[ -f $src/lib/firewall.bash && ! -L $src/lib/firewall.bash ]] || { printf 'ug-firewall: cannot read %s\n' "$src/lib/firewall.bash" >&2; exit 70; }
-# shellcheck source=/dev/null
-source "$src/lib/base.bash" || exit 70
-# shellcheck source=/dev/null
-source "$src/lib/firewall.bash" || exit 70
-usage() { printf 'usage: ug-firewall policy | probe [--root DIR] | evidence FILE\n' >&2; exit 64; }
-cmd=${1:-}
-shift || true
-case $cmd in
+for lib in base firewall launchd; do
+  if [[ ! -f $src/lib/$lib.bash || -L $src/lib/$lib.bash ]]; then
+    printf 'ug-firewall: cannot read %s\n' "$src/lib/$lib.bash" >&2
+    exit 70
+  fi
+done
+for lib in base launchd firewall; do
+  # shellcheck source=/dev/null
+  source "$src/lib/$lib.bash" || exit 70
+done
+usage() { printf 'usage: ug-firewall policy\n' >&2; exit 64; }
+case ${1:-} in
   policy)
-    (($# == 0)) || usage
+    (($# == 1)) || usage
     ug_firewall_prod_rules
     exit 0
-    ;;
-  probe)
-    root=''
-    root_set=0
-    while (($#)); do
-      case $1 in
-        --root)
-          (($# >= 2)) || usage
-          root=$2
-          root_set=1
-          shift 2
-          ;;
-        *) usage ;;
-      esac
-    done
-    ug_root_prefix=''
-    if (( root_set )); then
-      [[ $root == /* ]] || usage
-      ug_root_prefix=$root
-    fi
-    cfg_folder=/opt/underground
-    ug_trusted_owner=root
-    ug_firewall_prod_probe
-    exit $?
-    ;;
-  evidence)
-    (($# == 1)) || usage
-    [[ -n $1 ]] || usage
-    ug_firewall_prod_evidence_check "$1"
-    exit $?
     ;;
   *) usage ;;
 esac

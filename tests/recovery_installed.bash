@@ -120,7 +120,7 @@ t_47_86() {
   ug_mktemp_dir
   pri_fixture "$UG_TMPDIR"
   local token=abcdef0123456789abcdef0123456789
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local root=/private/tmp/ug-prove-recovery.AbCd1234
   local stage=$UG_TMPDIR/config-stage
   local rc=0 out
@@ -160,7 +160,13 @@ t_47_87() {
   [[ ! -e $stage ]] || fail 'refused generation left a stage folder'
   rc=0
   out=$(pri_call pr_write_proof_config "$stage" /private/tmp/ug-prove-recovery.AbCd1234 \
-    omp-proof-abcdef012345 underground "$PRI_OLD" latest \
+    gh underground "$PRI_OLD" "$PRI_NEW" "$PRI_OLD_SHA" "$PRI_NEW_SHA" "$token" 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'another real tool name is refused'
+  assert_contains 'tool name is not safe' "$out" 'the other-tool refusal names the tool'
+  [[ ! -e $stage ]] || fail 'refused generation left a stage folder after the other-tool refusal'
+  rc=0
+  out=$(pri_call pr_write_proof_config "$stage" /private/tmp/ug-prove-recovery.AbCd1234 \
+    omp underground "$PRI_OLD" latest \
     "$PRI_OLD_SHA" "$PRI_NEW_SHA" "$token" 2>&1) || rc=$?
   assert_eq 1 "$rc" 'a non-exact version is refused'
   [[ ! -e $stage ]] || fail 'refused generation left a stage folder after the version refusal'
@@ -170,7 +176,7 @@ t_47_88() {
   ug_mktemp_dir
   pri_fixture "$UG_TMPDIR"
   local base=$UG_TMPDIR/daemon
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   mkdir -p "$base/owner" "$base/wish"
   chmod 700 "$base/owner"
@@ -208,7 +214,7 @@ RUBY
 
 t_47_89() {
   ug_mktemp_dir
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local old=19.8.9 new=19.8.12
   local commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   local request=$(printf 'f%.0s' {1..64})
@@ -248,7 +254,7 @@ RUBY
 
 t_47_90() {
   ug_mktemp_dir
-  local tool=omp-proof-abcdef012345
+  local tool=omp
   local old=19.8.9 new=19.8.12
   local digest=$(printf 'a%.0s' {1..64})
   local meta=$UG_TMPDIR/recovery.json
@@ -264,6 +270,7 @@ t_47_90() {
   assert_eq 0 "$rc" "the restored metadata is accepted ($out)"
   local failed=$UG_TMPDIR/failed
   mkdir -p "$failed"
+  pri_failed_map "$failed"
   printf '{"message":{"role":"user","content":"synthetic-recovery-prior-tok-one"}}\n{"custom_message":{"content":"synthetic-recovery-appended-turn-tok"}}\n' >"$failed/one.jsonl"
   printf '{"message":{"role":"user","content":"synthetic-recovery-prior-tok-two"}}\n{"custom_message":{"content":"synthetic-recovery-appended-turn-tok"}}\n' >"$failed/two.jsonl"
   printf '{"tool":"omp-proof-test","version":"19.8.12","sessions":[{"session":"one","append_ms":1,"reopen_ms":2,"messages":2},{"session":"two","append_ms":3,"reopen_ms":4,"messages":2}],"total_ms":9}\n' >"$failed/trial-timings.json"
@@ -332,4 +339,54 @@ t_47_92() {
   out=$(pri_call pr_check_installed_recovery "$installed" "$repo" 2>&1) || rc=$?
   assert_eq 1 "$rc" 'an installed recovery library that differs is refused'
   assert_contains 'does not match the reviewed checkout' "$out" 'the refusal names the mismatch'
+}
+
+pri_failed_map() {
+  local dir=$1
+  /usr/bin/ruby -rjson - "$dir/prior-sessions.json" <<'RUBY'
+require 'json'
+rows = [
+  { 'label' => 'one', 'id' => 'one', 'marker' => 'synthetic-recovery-prior-tok-one' },
+  { 'label' => 'two', 'id' => 'two', 'marker' => 'synthetic-recovery-prior-tok-two' }
+]
+File.write(ARGV[0], JSON.generate('format' => 1, 'sessions' => rows) + "\n")
+RUBY
+}
+
+pri_failed_marker() {
+  local file=$1 marker=$2
+  printf '%s\n%s\n' \
+    "{\"message\":{\"role\":\"user\",\"content\":\"$marker\"}}" \
+    '{"custom_message":{"content":"synthetic-recovery-appended-turn-tok"}}' >"$file"
+}
+
+pri_failed_timings() {
+  local file=$1
+  {
+    printf '{"tool":"omp-proof-test","version":"19.8.12","sessions":['
+    printf '{"session":"one","append_ms":1,"reopen_ms":2,"messages":2},'
+    printf '{"session":"two","append_ms":3,"reopen_ms":4,"messages":2}],'
+    printf '"total_ms":9}\n'
+  } >"$file"
+}
+
+t_47_97() {
+  ug_mktemp_dir
+  local failed=$UG_TMPDIR/failed
+  mkdir -p "$failed"
+  pri_failed_map "$failed"
+  pri_failed_marker "$failed/one.jsonl" synthetic-recovery-prior-tok-one
+  pri_failed_marker "$failed/two.jsonl" synthetic-recovery-prior-tok-two
+  pri_failed_timings "$failed/trial-timings.json"
+  local rc=0 out
+  out=$(pri_call pr_verify_failed_bundle "$failed" \
+    synthetic-recovery-appended-turn-tok synthetic-recovery-prior-tok- 2>&1) || rc=$?
+  assert_eq 0 "$rc" "the matched session markers are accepted ($out)"
+  pri_failed_marker "$failed/one.jsonl" synthetic-recovery-prior-tok-two
+  pri_failed_marker "$failed/two.jsonl" synthetic-recovery-prior-tok-one
+  rc=0
+  out=$(pri_call pr_verify_failed_bundle "$failed" \
+    synthetic-recovery-appended-turn-tok synthetic-recovery-prior-tok- 2>&1) || rc=$?
+  assert_eq 1 "$rc" 'a failed session carrying the other session prior marker is refused'
+  assert_contains 'lacks its own prior marker' "$out" 'the refusal names the session prior marker'
 }

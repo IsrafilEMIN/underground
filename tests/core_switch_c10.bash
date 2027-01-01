@@ -12,9 +12,17 @@ sv_c10_prep_off() {
 }
 
 sv_c10_refuse() {
-  local code=$1 id=$2 message=$3 rc=0
+  local code=$1 id=$2 message=$3 rc=0 tool cmd
   shift 3
-  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" \
+  case " $* " in
+    *' --old '*)
+      tool=("$UG_REPO_ROOT/migrate/ug-migrate" handover)
+      ;;
+    *)
+      tool=("$UG_REPO_ROOT/core/bin/ug-switch")
+      ;;
+  esac
+  SV_SW_OUT=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "${tool[@]}" \
     --config "$SV_T/host.yml" --json --wait 1 "$@" 2>"$SV_T/sw.err") || rc=$?
   assert_eq "$code" "$rc" "ug-switch $* exit ($SV_SW_OUT $(<"$SV_T/sw.err"))"
   assert_eq "$code" "$(sv_sw_field code)" "ug-switch $* error code"
@@ -99,4 +107,43 @@ t_50_89() {
   if grep -q '^bootstrap ' "$SV_ST/launchctl.log"; then
     fail 'the switch started a held service'
   fi
+  mv "$SV_ROOT/tools/demo/1.0" "$SV_ROOT/tools/demo/previous"
+  sv_c10_refuse 1 switch-failed 'held: needs demo@2.0' on one
+  sv_c10_assert_off
+}
+
+t_50_95() {
+  sv_fixture
+  sv_config
+  mkdir -p "$SV_ROOT/lib" "$SV_ROOT/bin"
+  cp "$UG_REPO_ROOT/core/lib/services.rb" "$SV_ROOT/lib/services.rb"
+  printf '\n' >>"$SV_ROOT/lib/services.rb"
+  local out rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json on one 2>"$SV_T/version.err") || rc=$?
+  assert_eq 77 "$rc" 'a different installed build is refused'
+  assert_eq handover-version "$(printf '%s' "$out" | sv_jget id)" 'the different build error id'
+  assert_eq 'the installed Underground is not the same build as this checkout' "$(printf '%s' "$out" | sv_jget text)" 'the different build text'
+  assert_eq 'use the checkout of the installed revision; nothing was changed' "$(printf '%s' "$out" | sv_jget do)" 'the different build action'
+  [[ ! -e $SV_DATA/services.state.json && ! -e $SV_DATA/services.applied.json && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'a different build changed state'
+  cp "$UG_REPO_ROOT/core/lib/services.rb" "$SV_ROOT/lib/services.rb"
+  mv "$SV_ROOT/lib/code_search.json" "$SV_T/saved-code-search"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json on one 2>"$SV_T/version.err") || rc=$?
+  assert_eq 77 "$rc" 'an incomplete installed build is refused'
+  assert_eq handover-version "$(printf '%s' "$out" | sv_jget id)" 'missing runtime file error id'
+  [[ ! -e $SV_DATA/services.state.json && ! -e $SV_DATA/services.applied.json && ! -e $SV_DATA/services.switch.json ]] ||
+    fail 'an incomplete build changed state'
+  mv "$SV_T/saved-code-search" "$SV_ROOT/lib/code_search.json"
+  mv "$SV_ROOT/lib/known_hosts" "$SV_T/original-pin"
+  printf '127.0.0.1 ssh-ed25519 AAAAreplaced\n' >"$SV_ROOT/lib/known_hosts"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json on one 2>"$SV_T/version.err") || rc=$?
+  assert_eq 77 "$rc" 'a replaced installed host key is refused'
+  assert_eq handover-version "$(printf '%s' "$out" | sv_jget id)" 'a different host key fails before migration'
+  mv "$SV_T/original-pin" "$SV_ROOT/lib/known_hosts"
+  rc=0
+  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json status 2>"$SV_T/version.err") || rc=$?
+  assert_eq 64 "$rc" 'a matching installed build passes the version check'
+  assert_eq usage "$(printf '%s' "$out" | sv_jget id)" 'the matching build reaches normal usage handling'
 }

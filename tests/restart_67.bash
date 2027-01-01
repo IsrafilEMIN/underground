@@ -588,7 +588,8 @@ SH
   done
   chmod 555 "$bin/early" "$bin/ats" "$bin/atc" "$bin/atn" || fail 'cannot protect the schedule programs'
   now_sec=$(/usr/bin/ruby -rtime -e 'print Time.now.sec')
-  if (( now_sec >= 55 )); then sleep $((61 - now_sec)); fi
+  # The atn run comes after many steps; under a loaded Mac run they can take 20 s or more.
+  if (( now_sec >= 20 )); then sleep $((61 - now_sec)); fi
   read -r hour minute < <(/usr/bin/ruby -rtime -e 't = Time.now - 7200; printf("%d %d\n", t.hour, t.min)')
   read -r now_hour now_minute < <(/usr/bin/ruby -rtime -e 't = Time.now; printf("%d %d\n", t.hour, t.min)')
   when=$(printf 'at %02d:%02d' "$hour" "$minute")

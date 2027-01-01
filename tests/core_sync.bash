@@ -89,7 +89,7 @@ t_46_4() {
 
 csy_install_without_links() {
   csy_install
-  printf '%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >"$CS_ROOT/lib/links.rb"
+  printf '\n%s\n' 'module UG' '  class Links' '    def initialize(config); end' '    def apply(old, fresh, check:); raise unless old.empty? && fresh.empty?; []; end' '  end' 'end' >>"$CS_ROOT/lib/links.rb"
 }
 
 t_46_5() {
@@ -132,4 +132,42 @@ t_46_5() {
   assert_eq 0 "$CS_RC" "resume delivery: $CS_OUT"
   [[ ! -e $current/item.txt && -f $CS_ROOT/config/$first/item.txt ]] || fail 'removed item is active or old copy gone'
   [[ ! -e $CS_ROOT/owner/withdrawal-approval.json ]] || fail 'the approval is consumed'
+}
+
+t_46_6() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rresult -e '
+    print UG::Result.error_fields(UG::Error.new(78, "id", "text", ""))["action"].inspect
+  ')
+  assert_eq '""' "$out" 'an empty action stays an empty string without a fallback'
+}
+
+t_46_7() {
+  csy_fixture
+  local long path out rc=0
+  long=$(printf '%*s' 256 '' | tr ' ' 'a')
+  path=$(printf 'part%.0s/' {1..820})
+  path="${path}file"
+  printf 'security_rules:\n  - %s\n  - %s\n' "$long" "$path" >>"$CS_CONFIG"
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_CONFIG" 2>"$CS_DIR/v.err") || rc=$?
+  assert_eq 0 "$rc" "long security rules load: $(<"$CS_DIR/v.err")"
+  assert_contains "\"$long\"" "$out" 'the 256-byte security rule is kept'
+  assert_contains "\"$path\"" "$out" 'the rule longer than 4096 bytes is kept'
+}
+
+t_46_8() {
+  csy_fixture
+  local out rc=0
+  cp "$CS_CONFIG" "$CS_DIR/duplicate.yml"
+  printf '%s\n' 'secret_grants:' '  A:' '    bogus: 1' '  a: {}' >>"$CS_CONFIG"
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_CONFIG" 2>&1) || rc=$?
+  assert_eq 78 "$rc" 'a grant with an unknown field is refused'
+  assert_contains 'unknown field secret_grants.A.bogus' "$out" 'the per-grant field error comes first'
+  assert_contains 'correct host.yml and push it again' "$out" 'the field error keeps the host action'
+  printf '%s\n' 'secret_grants:' '  A:' '    access: readable' '  a:' '    access: readable' \
+    >>"$CS_DIR/duplicate.yml"
+  rc=0
+  out=$(/usr/bin/ruby "$UG_REPO_ROOT/core/lib/sync.rb" --validate "$CS_DIR/duplicate.yml" 2>&1) || rc=$?
+  assert_eq 78 "$rc" 'case-folded duplicate grants are refused'
+  assert_contains 'missing or invalid secret_grants' "$out" 'the duplicate grant is named'
 }

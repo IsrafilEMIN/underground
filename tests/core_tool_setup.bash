@@ -331,6 +331,37 @@ t_48_12() {
   assert_contains 'not loaded' "$out" 'tools proof says the daemon is not loaded'
 }
 
+t_48_100() {
+  csetup_fixture
+  csetup_install_account
+  : >"$CA_ST/ssh_key_pass"
+  : >"$CA_ST/sudo.log"
+  csetup_stage_sync
+  ca_root install
+  assert_eq 2 "$CA_RC" 'sync is refused when the job agent cannot use the login key'
+  assert_contains 'the sync job cannot log in as' "$(<"$CA_ERR")" 'the refusal names the background login'
+  assert_contains 'FAIL preflight' "$(<"$CA_OUT")" 'the refusal stops before any change'
+  [[ ! -e $CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist ]] || fail 'no sync job is installed'
+  [[ $(<"$CA_FS/opt/underground/record") != *syncagent* ]] || fail 'the record names no sync job'
+  assert_contains 'IdentityAgent=none' "$(<"$CA_ST/sudo.log")" 'the check uses the job agent, not the terminal agent'
+  /bin/rm -f "$CA_ST/ssh_key_pass"
+  ca_root install
+  assert_eq 0 "$CA_RC" "sync installs once the job can log in ($(<"$CA_ERR"))"
+}
+
+t_48_101() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+  [[ -e $CA_ST/tools_daemon_loaded && -f $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'the tools daemon is installed and loaded'
+  ca_root remove-sync
+  assert_eq 0 "$CA_RC" "remove-sync unloads and removes a loaded tools daemon ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'remove-sync of a loaded tools daemon ends PASS'
+  [[ ! -e $CA_ST/tools_daemon_loaded ]] || fail 'remove-sync leaves the tools daemon loaded'
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'remove-sync leaves the tools daemon plist'
+  [[ $(<"$CA_FS/opt/underground/record") != *'toolsdaemon '* ]] || fail 'remove-sync leaves the toolsdaemon record line'
+}
+
 t_48_13() {
   csetup_fixture
   csetup_install_account
@@ -588,7 +619,7 @@ t_48_23() {
   assert_contains 'LaunchDaemons' "$(printf '%s\n' "${ug_plan_refusals[@]}")" 'the LaunchDaemons refusal names the folder'
   [[ ! -e $CA_FS/Library/LaunchDaemons/underground.tools.plist ]] || fail 'planning does not create a daemon plist'
   chmod 755 "$CA_FS/Library/LaunchDaemons" || fail 'cannot restore the LaunchDaemons folder mode'
-  ug_tools_launch_parent_ok || fail 'a root-owned LaunchDaemons folder passes'
+  ug_launchd_parent_ok || fail 'a root-owned LaunchDaemons folder passes'
   ug_plan_build
   assert_eq 0 "${#ug_plan_refusals[@]}" 'a safe LaunchDaemons folder allows the plan'
   ca_root install

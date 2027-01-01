@@ -83,6 +83,14 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 umask 077
 
+recovery_script=${BASH_SOURCE[0]}
+[[ $recovery_script == */* ]] || recovery_script=./$recovery_script
+recovery_lib=$(cd -P "${recovery_script%/*}/../proof-lib" && pwd -P) || exit 70
+# shellcheck source=tests/proof-lib/result.bash
+source "$recovery_lib/result.bash" || exit 70
+# shellcheck source=tests/proof-lib/c09.bash
+source "$recovery_lib/c09.bash" || exit 70
+
 usage() {
   printf 'usage: c09-restart-recovery.bash --case C09.100..C09.111 --evidence FILE\n' >&2
   printf '       c09-restart-recovery.bash --case C09.100..C09.111 --check\n' >&2
@@ -97,40 +105,25 @@ help() {
 }
 
 case_meta() {
-  case ${1:-} in
-    C09.100) printf '%s|%s|%s|%s\n' 0 '' '' authorized_tern_roundtrip_before_login_one_effect ;;
-    C09.101) printf '%s|%s|%s|%s\n' 76 'boot item missing: Tern daemon' \
-      'restore the Tern daemon boot item and rerun the proof before login' \
-      absent_boot_item_reported_specific_service ;;
-    C09.102) printf '%s|%s|%s|%s\n' 0 '' '' daemon_crash_detected_recovered_fresh_roundtrip ;;
-    C09.103) printf '%s|%s|%s|%s\n' 0 '' '' remote_crash_detected_recovered_without_ssh_fresh_roundtrip ;;
-    C09.104) printf '%s|%s|%s|%s\n' 0 '' '' late_network_fail_closed_then_fresh_roundtrip ;;
-    C09.105) printf '%s|%s|%s|%s\n' 77 'firewall protection failed' \
-      'keep Tern unexposed and restore the firewall before retry' \
-      firewall_failure_blocks_tern_exposure ;;
-    C09.106) printf '%s|%s|%s|%s\n' 77 'duplicate Tern jobs after login' \
-      'remove the duplicate login jobs and keep one boot supervisor' \
-      duplicate_login_jobs_flagged_unsafe ;;
-    C09.107) printf '%s|%s|%s|%s\n' 0 '' '' disabled_tern_remote_stays_off_before_and_after_login ;;
-    C09.108) printf '%s|%s|%s|%s\n' 77 'crash loop: Tern daemon restarts stopped' \
-      'stop restarting, inspect the crash cause and repair before retrying' \
-      crash_loop_stopped_and_reported_unready ;;
-    C09.109) printf '%s|%s|%s|%s\n' 124 'terminal roundtrip timed out after false-ready signal' \
-      'do not mark Tern ready; fix the daemon or remote and repeat the fresh client roundtrip' \
-      false_ready_rejected_timeout_no_effect ;;
-    C09.110) printf '%s|%s|%s|%s\n' 76 'in-flight effect not confirmed' \
-      'reconcile receiver evidence before retrying the action' \
-      uncertain_effect_stays_pending_no_duplicate ;;
-    C09.111) printf '%s|%s|%s|%s\n' 0 '' '' interrupted_boot_recovered_one_supervisor_fresh_roundtrip ;;
-    *) return 1 ;;
-  esac
+  local error action
+  proof_case_row "$recovery_lib/cases/restart-recovery.tsv" "${1:-}" || return 1
+  error=''
+  action=''
+  if [[ -n $PROOF_CASE_TEXT ]]; then
+    if [[ $PROOF_CASE_TEXT == *' | '* ]]; then
+      error=${PROOF_CASE_TEXT%% | *}
+      action=${PROOF_CASE_TEXT#* | }
+    else
+      error=$PROOF_CASE_TEXT
+    fi
+  fi
+  printf '%s|%s|%s|%s\n' "$PROOF_CASE_EXIT" "$error" "$action" "$PROOF_CASE_EFFECT"
 }
 
 skip() {
   local case_id=$1 effect=$2 reason=$3
-  printf 'skip %s %s: %s; external proof trigger: tests/proof-drivers/c09-restart-recovery.bash --case %s --evidence /path/to/evidence.json\n' \
-    "$case_id" "$effect" "$reason" "$case_id" >&2
-  exit 77
+  c09_skip "$case_id" "$effect" "$reason" \
+    "tests/proof-drivers/c09-restart-recovery.bash --case $case_id --evidence /path/to/evidence.json"
 }
 
 case_id=''
@@ -180,17 +173,15 @@ if ((check > 0)); then
   [[ -x /usr/bin/ruby ]] || skip "$case_id" "$expected_effect" 'system Ruby is not available'
   [[ ${UG_RESTART_PROOF_ISOLATED:-} == 1 ]] ||
     skip "$case_id" "$expected_effect" 'set UG_RESTART_PROOF_ISOLATED=1 only on an isolated synthetic fixture with explicit reboot and fault-injection approval'
-  printf 'ready %s %s: external proof trigger: tests/proof-drivers/c09-restart-recovery.bash --case %s --evidence /path/to/evidence.json\n' \
-    "$case_id" "$expected_effect" "$case_id"
-  exit 0
+  c09_ready "$case_id" "$expected_effect" \
+    "external proof trigger: tests/proof-drivers/c09-restart-recovery.bash --case $case_id --evidence /path/to/evidence.json"
 fi
 
 [[ -n $evidence ]] || { usage; exit 64; }
 [[ -x /usr/bin/ruby ]] ||
   skip "$case_id" "$expected_effect" 'system Ruby is not available'
 if [[ ! -f $evidence || -L $evidence ]]; then
-  printf 'FAIL %s %s: evidence must be a readable plain file\n' "$case_id" "$expected_effect"
-  exit 1
+  c09_fail "$case_id" "$expected_effect" 'evidence must be a readable plain file'
 fi
 
 /usr/bin/ruby -rjson - "$case_id" "$evidence" "$expected_exit" "$expected_error" \

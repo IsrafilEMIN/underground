@@ -44,6 +44,19 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `allowed_args` | For `when: on call` only: up to 50 regular expressions. Each extra argument must match one expression in full, regardless of position. In the example, job names must start with a letter or digit so an unknown flag cannot match a name. |
 | `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
 | `env` | Optional map of at most 100 short environment variables (`[A-Za-z_][A-Za-z0-9_]*` names, printable values up to 500 characters). Code-loading variables are checked at launch like native settings; an untrusted code search path is refused with `77` (`untrusted code search path`, action `remove the untrusted code search path`). |
+| `secret_env` | Optional map of at most 100 environment variables to opaque host secret grant key names; see below. |
+
+### Service secrets
+
+`secret_env` maps environment variable names to opaque keys in the host `secret_grants` map, for
+example `secret_env: {API_TOKEN: api-token}`. Each key must be a readable grant for the account or
+the literal audience `agent`; undeclared, revoked, expired, mediated, owner_only and other-audience
+grants are refused at sync (`77`/`78`, message prefixed `services.yml:`). The sync prepares the key
+in `<folder>/config/keys/<name>` with the agent read ACL, and `ug-run` reads the key bytes into the
+named environment variables before the child starts, without the trailing newline. The key is
+removed when the declaration or grant goes away. A missing or empty key refuses the start with `78`;
+an open, symlinked or unsafe key or key folder refuses it with `77`. Secret values never enter
+manifests, logs, status or error text.
 
 ### Missed scheduled runs
 
@@ -73,7 +86,7 @@ core/bin/ug-switch --config ~/.config/underground/host.yml off report
 To move one service from the old installation to the new account, name the old launchd job, its plist and the proof files:
 
 ```bash
-core/bin/ug-switch --config ~/.config/underground/host.yml \
+migrate/ug-migrate handover --config ~/.config/underground/host.yml \
   --old system/com.underground.mac-ci \
   --old-plist /Library/LaunchDaemons/com.underground.mac-ci.plist \
   --resource /var/lib/underground/mac-ci.lock \
@@ -81,11 +94,13 @@ core/bin/ug-switch --config ~/.config/underground/host.yml \
   --wait 90 on mac-ci
 ```
 
+`ug-switch` keeps the normal `on`/`off`/`status` path and `--receipt PATH --move-id ID`; `--old`, `--old-plist` and `--resource` belong only to `migrate/ug-migrate handover`, which runs as the owner from a checkout whose core matches the installed runtime.
+
 `--wait` defaults to 60 seconds.
 
 `ug-switch --root ROOT --json status` is the read-only agent view for terminal clients: it needs no settings file, reads only `<root>/config/services-agent.json`, and prints the format-1 `scope: agent` result with sorted enabled agent service names. With `--root`, `on` and `off` are refused; only the named agent account may run it. See [clients](clients.md).
 
-`--old` takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned plist under `/Library/LaunchDaemons` with safe parent folders, and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. Apple's `/System/Library/LaunchDaemons` is refused. A system target whose command output does not show a known running or idle state is refused as unreadable. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
+The handover `--old` option takes a `system/label`, `gui/uid/label` or `user/uid/label` and requires a protected plist with that exact label. System jobs need a root-owned plist under `/Library/LaunchDaemons` with safe parent folders, and use `/usr/bin/sudo /bin/launchctl` for inspection and changes. Apple's `/System/Library/LaunchDaemons` is refused. A system target whose command output does not show a known running or idle state is refused as unreadable. An `on call` service has no launchd job, so it refuses `--old` in either direction (exit `2`).
 
 Every move requires `--resource PATH`, naming an existing plain resource file that must be exclusively available after the predecessor stops. A missing option or unreadable file is refused (exit `77`, `resource state could not be read`) before any job changes. A file still locked by a descendant blocks the replacement (exit `75`, `resource still held`) and no new service starts. The check applies in both directions: `on` checks after the old job stops, `off` checks after the new job stops before the old job starts, and a rollback checks again after stopping the replacement before restoring the other job. If the resource is held or unreadable then, rollback fails with `1` (`switch-rollback`) and neither job is restored while the resource may still be in use.
 
@@ -301,4 +316,4 @@ Add `--serve` to publish a temporary HTTPS test page on an otherwise unused port
 - `ug-setup` installs `ug-run`, `ug-switch` and `ug-service` in `<folder>/bin` (root-owned, mode `555`) and `services.rb`, `switch.rb` and `guard.rb` in `<folder>/lib` (mode `444`). It installs no root daemon for services and creates no service plist. The restart protections use only that installed library, existing account state, and the fixed owner-controlled receipt paths; no additional installed file or wiring is required. The owner or receiver must create `<folder>/config/receipts` (agent receipts, readable by the agent) or `<folder>/owner/receipts` (owner-only) with the ownership and modes stated above before writing a receipt. `host.yml` accepts optional `proxy_port` (integer 1 to 65535); there is no implicit live default, and routes require it explicitly. During coexistence `ug-sync` and `ug-switch` refuse a `proxy_port` equal to a live port (`22`, `8377`, `443`) with `78`, a message naming the live port, and action `choose a test port`.
 - `ug-setup --remove-sync` refuses with `77` before any write while any service is enabled, marked on in the runtime manifests, still recorded as an applied job or route, or has an `underground.svc.*.plist` in the owner LaunchAgents folder. Turn services off and sync first; the removal proof repeats the same check.
 
-- `ug-switch` and `ug-run` print the shared exit-code table with `help exits`: `0` done, `1` failed, `2` refused, `64` usage, `69` unreachable, `70` crashed, `75` busy, `77` unsafe, `78` settings, `124` timeout. `ug-switch` uses the error id `switch-upstream` (exit `77`) for a missing, unsafe or unreachable route upstream, and `switch-rollback` (exit `1`) when a rollback cannot be verified or completed.
+- `ug-switch`, `ug-migrate handover` and `ug-run` print the shared exit-code table with `help exits`: `0` done, `1` failed, `2` refused, `64` usage, `69` unreachable, `70` crashed, `75` busy, `77` unsafe, `78` settings, `124` timeout. `ug-switch` uses the error id `switch-upstream` (exit `77`) for a missing, unsafe or unreachable route upstream, and `switch-rollback` (exit `1`) when a rollback cannot be verified or completed.

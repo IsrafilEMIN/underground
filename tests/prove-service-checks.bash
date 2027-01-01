@@ -16,19 +16,32 @@ ps_proof_locked_sync() {
   # The helper holds services.lock. Wait for a complete automatic sync attempt.
   "$PS_RUBY" -rjson -ropen3 -e '
     root, host, published, target = ARGV
-    snapshot = File.read(published)
+    clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    sync = File.open("#{root}/owner/sync.lock", File::RDWR | File::CREAT, 0o600)
+    lock_deadline = clock.call + 30
+    until sync.flock(File::LOCK_EX | File::LOCK_NB)
+      abort "no sync lock" if clock.call >= lock_deadline
+      sleep 0.1
+    end
     job = lambda do
       text, status = Open3.capture2("/bin/launchctl", "print", target)
       abort "cannot read sync job" unless status.success?
       running = text.match?(/^\s*(?:state = running|pid = [1-9]\d*)$/)
-      [Integer(text[/^\s*runs = (\d+)/, 1]), running, text[/^\s*last exit (?:code|status) = (\d+)/, 1]]
+      code = text[/^\s*last exit (?:code|status) = (\d+)/, 1]
+      [Integer(text[/^\s*runs = (\d+)/, 1]), running, code]
     end
-    before = job.call.first
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    begin
+      snapshot = File.read(published)
+      before = job.call.first
+    ensure
+      sync.flock(File::LOCK_UN)
+      sync.close
+    end
+    deadline = clock.call + 30
     loop do
       runs, running, code = job.call
       break if runs > before && !running && code == "75"
-      abort "no busy sync exit" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      abort "no busy sync exit" if clock.call >= deadline
       sleep 0.5
     end
     abort "busy sync changed status" unless File.read(published) == snapshot
@@ -80,15 +93,20 @@ ps_proof_invalid_push() {
 
 ps_proof_protection() {
   ps_step 'Proof: agent cannot write, replace, rename or delete installed commands and libraries'
-  local result
-  result=$(ps_agent_ssh "/usr/bin/ruby - $(ps_shq "$PS_FOLDER") $PS_ACCOUNT_UID" <<'RUBY'
+  local result entries count
+  entries=$(proof_manifest_entries "$PS_REPO") || ps_die 'cannot read the install manifest' 77
+  count=$(proof_manifest_count "$PS_REPO") || ps_die 'cannot read the install manifest' 77
+  result=$(ps_agent_ssh "/usr/bin/ruby - $(ps_shq "$PS_FOLDER") $PS_ACCOUNT_UID $(ps_shq "$entries")" <<'RUBY'
 require 'digest'
 require 'tmpdir'
 root = ARGV.fetch(0)
 abort 'wrong agent identity' unless Process.uid == Integer(ARGV.fetch(1)) && Process.uid != 0
 abort 'unexpected installation path' unless File.realpath(root) == root
-files = %w[ug-sync ug-status ug-log ug-secret ug-link ug-tools ug-recover ug-install-tool ug-run ug-switch ug-service ug-client ug-api ug-mcp].map { |f| ["bin/#{f}", 0555] }
-files.concat(%w[sync.rb source.rb places.rb links.rb messages.rb services.rb switch.rb guard.rb exit-codes base.bash tools.rb tools-service.rb recovery.rb install-tool.bash client_adapter.rb public_reader.rb known_hosts].map { |f| ["lib/#{f}", 0444] })
+files = ARGV.fetch(2).split.map do |item|
+  rel, mode = item.split(':', 2)
+  [rel, Integer(mode, 8)]
+end
+abort 'empty install manifest' if files.empty?
 
 def protected_stat(path, mode)
   st = File.lstat(path)
@@ -129,6 +147,6 @@ abort 'installed files changed' unless before == snapshot.call
 puts "#{before.size * 4} permission refusals; #{before.size} installed files unchanged"
 RUBY
   ) || ps_die 'agent protection checks failed' 1
-  ps_expect_eq '124 permission refusals; 31 installed files unchanged' "$result" 'installed file protections'
+  ps_expect_eq "$((count * 4)) permission refusals; $count installed files unchanged" "$result" 'installed file protections'
   ps_ok "$result"
 }

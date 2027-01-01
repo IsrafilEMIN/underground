@@ -546,6 +546,7 @@ sw58_write_runner() {
 require 'json'
 require 'etc'
 require 'switch'
+require File.join(ENV.fetch('UG_REPO_ROOT'), 'migrate/handover')
 
 class SW58Stat
   def initialize(kind, uid, mode, size = 128)
@@ -570,9 +571,9 @@ synthetic = {
   '/Library/LaunchDaemons' => SW58Stat.new(:dir, ENV.fetch('SW58_DIR_UID', '0').to_i, ENV.fetch('SW58_DIR_MODE', '0755').to_i(8)),
   SYNTH_OLD_PLIST => SW58Stat.new(:file, ENV.fetch('SW58_FILE_UID', '0').to_i, ENV.fetch('SW58_FILE_MODE', '0644').to_i(8))
 }
-real_lstat = UG::Services.method(:lstat)
-UG::Services.define_singleton_method(:lstat) do |path|
-  synthetic[path.to_s] || real_lstat.call(path)
+real_lstat = UG::Files.method(:lstat)
+UG::Files.define_singleton_method(:lstat) do |path, *missing|
+  synthetic[path.to_s] || real_lstat.call(path, *missing)
 end
 
 class SW58Status
@@ -607,8 +608,9 @@ module SW58Boundary
     sw58_exec([File.join(ENV.fetch('SV_B'), 'launchctl'), *mapped])
   end
 
-  def run_cmd(argv)
+  def capture(argv)
     args = argv.map(&:to_s)
+    return super(argv) if args[0] == 'launchctl'
     File.open(ENV.fetch('SW58_BOUNDARY'), 'a') { |file| file.puts(JSON.generate(args)) }
     if args[0] == '/usr/bin/sudo' && args[1] == '/bin/launchctl'
       return sw58_system_launchctl(args[2..-1])
@@ -623,7 +625,9 @@ module SW58Boundary
     [false, '', SW58Status.new(false)]
   end
 end
-UG::Switch.prepend(SW58Boundary)
+class << UG::Launchd
+  prepend SW58Boundary
+end
 
 module SW58ReceiptTrigger
   def job_status(name, commit = nil)
@@ -640,7 +644,7 @@ end
 UG::Services::Engine.prepend(SW58ReceiptTrigger)
 
 cfg = UG.config(ENV.fetch('SV_T') + '/host.yml')
-sw = UG::Switch.new(cfg)
+sw = UG::Handover.new(cfg)
 sw.wait = 1
 args = ARGV.dup
 begin
@@ -660,7 +664,7 @@ begin
   result = case action
            when 'on' then sw.on(args[0])
            when 'off' then sw.off(args[0])
-           else sw.status
+           else sw.switch.status
            end
   puts JSON.generate('ok' => true, 'result' => result)
 rescue UG::Error => e
@@ -939,7 +943,10 @@ sw6_prep() {
 
 sw6_switch() {
   local out rc=0
-  out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$?
+  case " $* " in
+    *' --old '*) out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$? ;;
+    *) out=$(SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json "$@" 2>"$SV_T/sw6.err") || rc=$? ;;
+  esac
   SW6_OUT=$out
   SW6_RC=$rc
 }
@@ -1019,6 +1026,7 @@ t_50_62() {
 t_50_63() {
   sw6_prep
   local res=$SW6_RES rec=$SW6_REC plist=$SW6_PLIST uid
+  chmod 444 "$res" || fail 'cannot make the resource read-only'
   uid=$(id -u)
   sw6_mode new_receipt fresh
   sw6_mode old_receipt none
@@ -1026,6 +1034,7 @@ t_50_63() {
   : >"$SV_ST/launchctl.log"
   sw6_switch --wait 2 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id forward on one
   assert_eq 0 "$SW6_RC" "the forward move for the reverse fixture succeeds ($SW6_OUT)"
+  /usr/bin/ruby -e 'exit((File.stat(ARGV.first).mode & 0777) == 0444)' "$res" || fail 'the resource probe changed the read-only file mode'
   assert_eq one "$(sw6_enabled)" 'the reverse fixture recorded the new service on'
   [[ -f $SW6_NEW_PLIST && ! -e $SV_ST/loaded/gui_501_com_old_one ]] || fail 'the reverse fixture did not replace the old job'
 
@@ -1492,7 +1501,7 @@ sw6_interrupt() {
   sw6_mode new_receipt none
   sw6_mode old_receipt fresh
   : >"$SV_ST/launchctl.log"
-  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/core/bin/ug-switch" --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one >"$SV_T/sw.out" 2>"$SV_T/sw.err" &
+  SV_AS=owner /usr/bin/ruby -r "$SV_T/etc.rb" "$UG_REPO_ROOT/migrate/ug-migrate" handover --config "$SV_T/host.yml" --json --wait 30 --old "$SW6_TARGET" --old-plist "$plist" --resource "$res" --receipt "$rec" --move-id move1 on one >"$SV_T/sw.out" 2>"$SV_T/sw.err" &
   pid=$!
   for ((i = 0; i < 200; i++)); do
     if [[ -f $SW6_NEW_PLIST && -f $SV_ST/loaded/user_${uid}_underground_svc_one ]] &&
@@ -1615,4 +1624,12 @@ RUBY
   grep -q -F -- '--https=19443 --set-path=/report off' "$SV_ST/tailscale.log" || fail 'the rollback did not remove only the owned route'
   ! grep -q -F -- '--set-path=/beta' "$SV_ST/tailscale.log" || fail 'the switch touched the foreign route'
   sv_tcp_listener_stop
+}
+
+t_50_99() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rcli -e '
+    print UG::CLI.parse("ug-switch", ["--root="])[:error]
+  ')
+  assert_eq '--root needs a path' "$out" 'ug-switch --root= names the needed root path'
 }

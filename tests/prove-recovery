@@ -8,8 +8,9 @@
 # The proof reuses the proof-marked account and retained OMP releases left by
 # tests/prove-tools. It installs the sync/tools runtime through the sourced
 # tests/prove-tools helpers, then proves recovery in a separate root-owned
-# proof root under /private/tmp and a unique agent data folder under
-# /Users/<agent>/.local/state/ug-data/omp-proof-<token>:
+# proof root under /private/tmp and the agent data folder
+# /Users/<agent>/.local/state/ug-data/omp, which must not exist yet (before the migration only).
+# The installer accepts only the name that the real binary reports, so the proof tool is named omp:
 #
 # - real retained OMP 19.8.9 and 19.8.12 release files are copied into the
 #   isolated root; /opt/underground/tools, its current links, wish selection,
@@ -53,7 +54,6 @@ source "$PR_REPO/tests/prove-tools" || {
 PR_RUBY=/usr/bin/ruby
 PR_SUDO=/usr/bin/sudo
 PR_PROOF_PREFIX=${PR_PROOF_PREFIX:-/private/tmp/ug-prove-recovery.}
-PR_TOOL_PREFIX=omp-proof-
 PR_WAIT_LIMIT=120
 PR_OK=1
 
@@ -64,19 +64,20 @@ PR_AGENT_DATA=''
 PR_AGENT_DATA_CREATED=0
 PR_CONFIG_STAGE=''
 PR_STAGE=''
+PR_PROOF_TOTAL=0
+PR_FAIL_COUNT=0
+PR_FAIL_SUMMARIES=()
 
 pr_die() {
-  local msg=$1 code=${2:-1}
-  printf 'FAIL: %s\n' "$msg" >&2
-  exit "$code"
+  die "$@"
 }
 
 pr_step() {
-  printf '\n== %s ==\n' "$1"
+  step "$1"
 }
 
 pr_ok() {
-  printf 'ok: %s\n' "$1"
+  ok "$1"
 }
 
 pr_now_ms() {
@@ -137,7 +138,7 @@ pr_parse_args() {
 
 pr_bin_allowed() {
   case ${1:-} in
-    /bin/cp|/bin/chmod|/bin/chown|/bin/mkdir|/bin/ln|/bin/rm|/bin/rmdir|\
+    /bin/cp|/bin/chmod|/usr/sbin/chown|/bin/mkdir|/bin/ln|/bin/rm|/bin/rmdir|\
     /usr/bin/mktemp|/usr/bin/stat|/usr/bin/find|/bin/cat|/usr/bin/tar|\
     /opt/underground/bin/ug-recover|/opt/underground/bin/ug-tools)
       return 0
@@ -169,7 +170,8 @@ pr_sudo_n() {
 pr_agent_run() {
   local user=$1
   shift
-  "$PR_SUDO" -n -u "$user" -- "$@"
+  # The owner's current folder is closed to the agent account; omp needs a folder it can enter.
+  ( cd / && "$PR_SUDO" -n -u "$user" -- "$@" )
 }
 
 pr_check_proof_root_path() {
@@ -364,7 +366,7 @@ bad!('stage folder is missing or a link') if stage.nil? || stage.empty? || stage
 bad!('root is not an absolute path') unless root.is_a?(String) && root.start_with?('/') &&
   /\A[A-Za-z0-9._\/-]+\z/.match?(root) && !root.include?('..') &&
   !root.include?('//') && !root.end_with?('/')
-bad!('proof config tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+bad!('proof config tool name is not safe') unless tool == 'omp'
 bad!('account name is not safe') unless account.match?(/\A[a-z][a-z0-9_-]{0,30}\z/) &&
   !%w[ root _ugstage ].include?(account)
 bad!('old version is not exact') unless oldv.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/) &&
@@ -432,6 +434,7 @@ driver = <<~'DRIVER'
   NEW_BINARY = File.join(ROOT, 'tools', TOOL, NEW, 'omp')
   PRIOR_PREFIX = '__PRIOR_PREFIX__'
   APPEND_MARKER = '__APPEND_MARKER__'
+  SESSION_MAP = 'prior-sessions.json'
   SESSIONS_REL = '__SESSIONS_REL__'
 
   def fail_driver(message)
@@ -520,6 +523,7 @@ driver = <<~'DRIVER'
   end
 
   def close_rpc(stdin, stdout, stderr, wait, secs = 10)
+    prior_error = !$!.nil?
     begin
       stdin.close unless stdin.closed?
     rescue StandardError
@@ -539,9 +543,12 @@ driver = <<~'DRIVER'
         nil
       end
     end
+    status = nil
+    timed_out = false
     begin
-      Timeout.timeout(secs) { wait.value }
+      Timeout.timeout(secs) { status = wait.value }
     rescue Timeout::Error
+      timed_out = true
       begin
         Process.kill('TERM', wait.pid)
       rescue StandardError
@@ -554,12 +561,12 @@ driver = <<~'DRIVER'
         nil
       end
       begin
-        wait.value
+        status = wait.value
       rescue StandardError
-        nil
+        status = nil
       end
     rescue StandardError
-      nil
+      status = nil
     end
     out_reader.join(2)
     err_reader.join(2)
@@ -573,6 +580,15 @@ driver = <<~'DRIVER'
     rescue StandardError
       nil
     end
+    return if prior_error
+    fail_driver("omp did not exit within #{secs}s after its input closed") if timed_out
+    if status.nil?
+      fail_driver('omp exit status is unknown after its input closed')
+    elsif status.signaled?
+      fail_driver("omp was terminated by signal #{status.termsig} after its input closed")
+    elsif !status.success?
+      fail_driver("omp exited with status #{status.exitstatus} after its input closed")
+    end
   rescue IOError
     nil
   end
@@ -584,10 +600,9 @@ driver = <<~'DRIVER'
     messages
   end
 
-  def prior_present?(messages)
+  def prior_present?(messages, marker)
     messages.any? do |message|
-      message.is_a?(Hash) && message['role'] == 'user' &&
-        message['content'].is_a?(String) && message['content'].start_with?(PRIOR_PREFIX)
+      message.is_a?(Hash) && message['role'] == 'user' && message['content'] == marker
     end
   end
 
@@ -611,6 +626,51 @@ driver = <<~'DRIVER'
     id
   end
 
+  def prior_markers(sessions)
+    path = File.join(sessions, SESSION_MAP)
+    st = begin
+      File.lstat(path)
+    rescue SystemCallError
+      fail_driver("synthetic prior session map is missing: #{path}")
+    end
+    fail_driver('synthetic prior session map is not a plain file') unless st.file? && !st.symlink?
+    doc = begin
+      JSON.parse(File.binread(path))
+    rescue JSON::ParserError
+      fail_driver('synthetic prior session map is not valid JSON')
+    end
+    rows = doc.is_a?(Hash) && doc['format'] == 1 ? doc['sessions'] : nil
+    fail_driver('synthetic prior session map is malformed') unless rows.is_a?(Array) && rows.length == 2
+    map = {}
+    labels = []
+    rows.each do |row|
+      label = row.is_a?(Hash) ? row['label'] : nil
+      id = row.is_a?(Hash) ? row['id'] : nil
+      marker = row.is_a?(Hash) ? row['marker'] : nil
+      unless %w[one two].include?(label) && id.is_a?(String) && marker.is_a?(String) &&
+             marker == "#{PRIOR_PREFIX}#{label}"
+        fail_driver('synthetic prior session map is malformed')
+      end
+      labels << label
+      map[id] = marker
+    end
+    unless labels.sort == %w[one two] && map.length == 2
+      fail_driver('synthetic prior session map is malformed')
+    end
+    map
+  end
+
+  def check_session_map(map, files)
+    ids = files.map { |file| session_id_for(file) }
+    fail_driver('synthetic prior session map does not match the session files') unless ids.sort == map.keys.sort
+  end
+
+  def prior_marker_for(map, id)
+    marker = map[id]
+    fail_driver("no synthetic prior marker is recorded for session #{id}") unless marker.is_a?(String)
+    marker
+  end
+
   def trial
     fail_driver('trial must run as the installed account') unless Etc.getpwuid(Process.uid).name == ACCOUNT
     home = ENV.fetch('UG_TRIAL_HOME')
@@ -629,6 +689,8 @@ driver = <<~'DRIVER'
     sessions = File.join(ENV.fetch('UG_TRIAL_DATA'), SESSIONS_REL)
     files = session_files(sessions)
     fail_driver("expected two synthetic sessions, found #{files.length}") unless files.length == 2
+    map = prior_markers(sessions)
+    check_session_map(map, files)
     here = File.dirname(File.expand_path(__FILE__))
     extension = File.join(here, 'append-turn.mjs')
     env = {
@@ -640,6 +702,7 @@ driver = <<~'DRIVER'
     total_start = now_ms
     files.each do |file|
       id = session_id_for(file)
+      marker = prior_marker_for(map, id)
       stamp = File.join(home, '.omp', "append-#{id}.stamp")
       FileUtils.rm_f(stamp)
       t0 = now_ms
@@ -654,7 +717,7 @@ driver = <<~'DRIVER'
         end
         response = request(stdout, stdin, 'after-append', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after append') unless prior_present?(messages)
+        fail_driver('prior history missing after append') unless prior_present?(messages, marker)
         fail_driver('appended test turn missing after append') unless appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -669,7 +732,7 @@ driver = <<~'DRIVER'
         wait_ready(stdout)
         response = request(stdout, stdin, 'after-restart', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after restart') unless prior_present?(messages)
+        fail_driver('prior history missing after restart') unless prior_present?(messages, marker)
         fail_driver('appended test turn missing after restart') unless appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -699,6 +762,8 @@ driver = <<~'DRIVER'
     write_omp_config(home)
     files = session_files(sessions)
     fail_driver("expected two synthetic sessions after rollback, found #{files.length}") unless files.length == 2
+    map = prior_markers(sessions)
+    check_session_map(map, files)
     env = {
       'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin',
       'HOME' => home,
@@ -707,6 +772,7 @@ driver = <<~'DRIVER'
     results = []
     files.each do |file|
       id = session_id_for(file)
+      marker = prior_marker_for(map, id)
       t0 = now_ms
       args = ['--mode', 'rpc', '--offline', '--no-extensions', '--no-skills', '--no-rules',
               '--no-context-files', '--session-dir', sessions, '--session-id', id]
@@ -715,7 +781,7 @@ driver = <<~'DRIVER'
         wait_ready(stdout)
         response = request(stdout, stdin, 'after-rollback', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after rollback') unless prior_present?(messages)
+        fail_driver('prior history missing after rollback') unless prior_present?(messages, marker)
         fail_driver('rejected trial turn is visible after rollback') if appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -773,7 +839,7 @@ def bad!(message)
 end
 
 bad!('commit is not 40 lowercase hex') unless commit.is_a?(String) && commit.match?(/\A[0-9a-f]{40}\z/)
-bad!('tool name is not safe') unless tool.match?(/\Aomp-proof-[a-z0-9._-]{1,52}\z/)
+bad!('tool name is not safe') unless tool == 'omp'
 bad!('version is not exact') unless version.match?(/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\z/) &&
   !%w[current latest].include?(version.downcase)
 bad!('sha256 is not 64 lowercase hex') unless sha.match?(/\A[0-9a-f]{64}\z/)
@@ -967,9 +1033,44 @@ end
 files = Dir.glob(File.join(dir, '**', '*.jsonl')).sort
 bad!('failed trial has no session files') if files.empty?
 bad!("failed trial has #{files.length} session files, expected 2") unless files.length == 2
+map_path = File.join(dir, 'prior-sessions.json')
+st = begin
+  File.lstat(map_path)
+rescue SystemCallError
+  bad!('failed trial session map is missing')
+end
+bad!('failed trial session map is not a plain file') unless st.file? && !st.symlink?
+doc = begin
+  JSON.parse(File.binread(map_path))
+rescue JSON::ParserError
+  bad!('failed trial session map is not valid JSON')
+end
+rows = doc.is_a?(Hash) && doc['format'] == 1 ? doc['sessions'] : nil
+bad!('failed trial session map is malformed') unless rows.is_a?(Array) && rows.length == 2
+markers = {}
+labels = []
+rows.each do |row|
+  label = row.is_a?(Hash) ? row['label'] : nil
+  id = row.is_a?(Hash) ? row['id'] : nil
+  marker_value = row.is_a?(Hash) ? row['marker'] : nil
+  unless %w[one two].include?(label) && id.is_a?(String) && marker_value.is_a?(String) &&
+         marker_value == "#{prefix}#{label}"
+    bad!('failed trial session map is malformed')
+  end
+  labels << label
+  markers[id] = marker_value
+end
+unless labels.sort == %w[one two] && markers.length == 2
+  bad!('failed trial session map is malformed')
+end
+ids = files.map { |path| File.basename(path, '.jsonl').split('_').last }.sort
+bad!('failed trial session map does not match the session files') unless markers.keys.sort == ids
 files.each do |path|
+  id = File.basename(path, '.jsonl').split('_').last
+  expected = markers.fetch(id)
   raw = File.binread(path)
   bad!("failed trial session #{File.basename(path)} lacks prior history") unless raw.include?(prefix)
+  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") unless raw.include?(expected)
   bad!("failed trial session #{File.basename(path)} lacks appended turn") unless raw.include?(marker)
 end
 timings_path = File.join(dir, 'trial-timings.json')
@@ -1081,9 +1182,17 @@ RUBY
 }
 
 pr_check_installed_recovery() {
-  local folder=$1 repo=$2 file
-  for file in bin/ug-recover bin/ug-tools bin/ug-install-tool lib/tools-service.rb lib/install-tool.bash lib/base.bash \
-    lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes; do
+  local folder=$1 repo=$2 file rel mode
+  local -a files=()
+  if [[ -f $repo/core/lib/install-manifest ]]; then
+    while read -r rel mode; do
+      [[ $rel == lib/known_hosts ]] || files+=("$rel")
+    done < <(proof_manifest_rows "$repo")
+  else
+    files=(bin/ug-recover bin/ug-tools bin/ug-install-tool lib/tools-service.rb lib/install-tool.bash lib/base.bash \
+      lib/recovery.rb lib/sync.rb lib/tools.rb lib/places.rb lib/exit-codes)
+  fi
+  for file in ${files[@]+"${files[@]}"}; do
     if [[ ! -f $folder/$file || -L $folder/$file ]]; then
       printf 'installed %s is missing or a link\n' "$file" >&2
       return 1
@@ -1100,8 +1209,12 @@ pr_check_installed_recovery() {
 }
 
 pr_copy_root_file() {
-  local src=$1 dest=$2
-  pr_sudo /bin/cat "$src" >"$dest" || return 1
+  local src=$1 dest=$2 rc=0
+  pr_sudo /bin/cat "$src" >"$dest" || rc=$?
+  if (( rc != 0 )); then
+    printf 'cannot read %s (exit %s)\n' "$src" "$rc" >&2
+    return "$rc"
+  fi
 }
 
 pr_clear_account_tree() {
@@ -1138,17 +1251,19 @@ pr_cleanup_proof_root() {
   }
   if [[ -n ${PR_TOOL:-} ]]; then
     for p in "$root/seed" "$root/verify-copy"; do
-      if pr_agent_run "$account_name" /usr/bin/stat -f '%u' -- "$p" >/dev/null 2>&1; then
-        pr_agent_run "$account_name" /bin/rm -rf -- "$p" 2>/dev/null || true
-        pr_sudo_n /bin/rmdir -- "$p" 2>/dev/null || true
-      fi
+      [[ -e $p || -L $p ]] || continue
+      pr_sudo_n /bin/rm -rf -- "$p" || {
+        printf 'cleanup: cannot remove %s (exit %s)\n' "$p" "$?" >&2
+        return 1
+      }
     done
     for v in "$OMP_OLD" "$OMP_NEW"; do
       p="$root/trial/$PR_TOOL/$v"
-      if pr_agent_run "$account_name" /usr/bin/stat -f '%u' -- "$p" >/dev/null 2>&1; then
-        pr_agent_run "$account_name" /bin/rm -rf -- "$p" 2>/dev/null || true
-        pr_sudo_n /bin/rmdir -- "$p" 2>/dev/null || true
-      fi
+      [[ -e $p || -L $p ]] || continue
+      pr_sudo_n /bin/rm -rf -- "$p" || {
+        printf 'cleanup: cannot remove %s (exit %s)\n' "$p" "$?" >&2
+        return 1
+      }
     done
     pr_sudo_n /bin/rmdir -- "$root/trial/$PR_TOOL" 2>/dev/null || true
     pr_sudo_n /bin/rmdir -- "$root/trial" 2>/dev/null || true
@@ -1185,11 +1300,12 @@ pr_remove_work_artifacts() {
            pr-failed-timings.json; do
     /bin/rm -rf -- "$work/$p" 2>/dev/null || true
   done
+  /bin/rm -f -- "$work"/pr-collect-*.err 2>/dev/null || true
   return 0
 }
 
 pr_cleanup() {
-  local rc=$?
+  local rc=$? remove_rc=0 remove_out=''
   trap - EXIT INT TERM HUP
   set +e
   if ! pr_cleanup_proof_root; then
@@ -1198,11 +1314,15 @@ pr_cleanup() {
   if (( ${runtime_present:-0} )) || { (( ${prove_started:-0} && ! ${undo_done:-0} )) && runtime_exists; }; then
     printf '\n== cleanup: stopping the sync and tools runtime ==\n' >&2
     if [[ -n ${sync_config:-} && -f $sync_config ]]; then
-      if ( umask 022; "$PR_REPO/core/bin/ug-setup" --config "$sync_config" --remove-sync ); then
+      remove_out=$( ( umask 022; "$PR_REPO/core/bin/ug-setup" --config "$sync_config" --remove-sync ) 2>&1 ) || remove_rc=$?
+      [[ -z $remove_out ]] || printf '%s\n' "$remove_out"
+      if (( remove_rc == 0 )); then
         runtime_present=0
         undo_done=1
         printf 'ok: sync and tools runtime removed during cleanup\n' >&2
       else
+        printf 'cleanup: sync and tools runtime removal failed with exit %s: %s\n' \
+          "$remove_rc" "$(printf '%s\n' "$remove_out" | /usr/bin/tail -n 20)" >&2
         PR_KEEP_WORK=1
       fi
     else
@@ -1239,7 +1359,7 @@ pr_prepare_agent_data() {
   done
   path="$home/.local/state/ug-data/$PR_TOOL"
   if pr_agent_run "$account" /usr/bin/stat -f '%u' -- "$path" >/dev/null 2>&1; then
-    printf 'unique agent data folder %s already exists\n' "$path" >&2
+    printf 'agent data folder %s already exists; this proof runs only before the migration\n' "$path" >&2
     return 77
   fi
   pr_agent_run "$account" /bin/mkdir -m 700 -- "$path" || return 1
@@ -1260,7 +1380,7 @@ pr_create_proof_root() {
     pr_sudo /bin/mkdir -m 755 "$root/$d" || return 1
   done
   pr_sudo /bin/chmod 700 "$root/owner" || return 1
-  pr_sudo /bin/chown "$owner_uid" "$root/owner" "$root/wish" || return 1
+  pr_sudo /usr/sbin/chown "$owner_uid" "$root/owner" "$root/wish" || return 1
   pr_sudo /bin/chmod 755 "$root/wish" || return 1
   /bin/mkdir -m 700 "$root/owner/places" || return 1
 
@@ -1279,14 +1399,12 @@ pr_create_proof_root() {
   done
   pr_sudo /bin/ln -s "$OMP_OLD" "$root/tools/$PR_TOOL/current" || return 1
 
-  for file in ug-tools ug-install-tool; do
-    pr_sudo /bin/cp -p "/opt/underground/bin/$file" "$root/bin/$file" || return 1
-    pr_sudo /bin/chmod 555 "$root/bin/$file" || return 1
-  done
-  for file in tools-service.rb tools.rb install-tool.bash base.bash exit-codes; do
-    pr_sudo /bin/cp -p "/opt/underground/lib/$file" "$root/lib/$file" || return 1
-    pr_sudo /bin/chmod 444 "$root/lib/$file" || return 1
-  done
+  local rel mode
+  # fd 3: sudo can read stdin for a password prompt.
+  while read -r -u 3 rel mode; do
+    pr_sudo /bin/cp -p "/opt/underground/$rel" "$root/$rel" || return 1
+    pr_sudo /bin/chmod "$mode" "$root/$rel" || return 1
+  done 3< <(proof_manifest_rows "$PR_REPO") || return 1
 
   printf 'user %s %s\nhome %s\n' "$account_name" "$account_uid" "$agent_home" >"$stage/record" || return 1
   chmod 600 "$stage/record" || return 1
@@ -1308,9 +1426,10 @@ pr_create_proof_root() {
 
 pr_seed_sessions() {
   local root=$1 stage=$2
-  local name marker transcript imported dest base
+  local name marker transcript imported dest base import_rc id
+  local -a map_args=()
   pr_sudo /bin/mkdir -m 700 "$root/seed" || return 1
-  pr_sudo /bin/chown "$account_uid" "$root/seed" || return 1
+  pr_sudo /usr/sbin/chown "$account_uid" "$root/seed" || return 1
   local d
   for d in home tmp agent cwd transcripts; do
     pr_agent_run "$account_name" /bin/mkdir -m 700 "$root/seed/$d" || return 1
@@ -1323,13 +1442,16 @@ pr_seed_sessions() {
     pr_agent_run "$account_name" /usr/bin/ruby -e '
       File.open(ARGV.fetch(0), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0400) { |io| IO.copy_stream(STDIN, io) }
     ' "$root/seed/transcripts/prior-$name.jsonl" <"$transcript" || return 1
+    import_rc=0
     imported=$(pr_agent_run "$account_name" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
       HOME="$root/seed/home" TMPDIR="$root/seed/tmp" PI_CODING_AGENT_DIR="$root/seed/agent" \
       "$root/tools/$PR_TOOL/$OMP_OLD/omp" session import-claude \
-      "$root/seed/transcripts/prior-$name.jsonl" --cwd "$root/seed/cwd" 2>&1) || {
-      printf 'failed to create synthetic OMP session %s: %s\n' "$name" "$imported" >&2
+      "$root/seed/transcripts/prior-$name.jsonl" --cwd "$root/seed/cwd" 2>&1) || import_rc=$?
+    if (( import_rc != 0 )); then
+      printf 'failed to create synthetic OMP session %s (exit %s): %s\n' \
+        "$name" "$import_rc" "$(printf '%s\n' "$imported" | /usr/bin/tail -n 20)" >&2
       return 1
-    }
+    fi
     [[ $imported == "$root/seed/agent/sessions/"*.jsonl ]] || {
       printf 'unexpected OMP import output for %s: %s\n' "$name" "$imported" >&2
       return 1
@@ -1345,10 +1467,71 @@ pr_seed_sessions() {
       return 1
     fi
     pr_agent_run "$account_name" /bin/cp -- "$imported" "$dest" || return 1
-    pr_agent_run "$account_name" /bin/chmod 644 -- "$dest" || return 1
+    pr_agent_run "$account_name" /bin/chmod -- 644 "$dest" || return 1
+    id=${base%.jsonl}
+    id=${id##*_}
+    [[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
+      printf 'imported OMP session %s has no lowercase uuid\n' "$base" >&2
+      return 1
+    }
+    map_args+=("$name" "$id" "$marker")
   done
+  local map_path="$PR_AGENT_DATA/sessions/prior-sessions.json"
+  pr_agent_run "$account_name" /usr/bin/ruby -rjson -e '
+    path, *cells = ARGV
+    rows = cells.each_slice(3).map do |label, id, marker|
+      { "label" => label, "id" => id, "marker" => marker }
+    end
+    labels = rows.map { |row| row["label"] }.sort
+    ids = rows.map { |row| row["id"] }
+    abort "expected two prior sessions" unless rows.length == 2 && labels == %w[one two]
+    abort "duplicate prior session id" unless ids.uniq.length == 2
+    text = JSON.generate("format" => 1, "sessions" => rows) + "\n"
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |io|
+      io.write(text)
+      io.flush
+      io.fsync
+    end
+  ' "$map_path" "${map_args[@]}" || {
+    printf 'cannot record synthetic OMP session markers\n' >&2
+    return 1
+  }
+  pr_agent_run "$account_name" /bin/chmod -- 644 "$map_path" || return 1
   # Both noninteractive resumes need the working directory recorded at import.
   return 0
+}
+
+pr_check_seeded_owner() {
+  local data=$1 uid=$2 gid=$3 bad='' rc=0
+  [[ -n $data && -n $uid && -n $gid ]] || return 1
+  bad=$(pr_agent_run "$account_name" /usr/bin/ruby -e '
+    bad = []
+    todo = [ARGV.fetch(0)]
+    uid = ARGV.fetch(1).to_i
+    gid = ARGV.fetch(2).to_i
+    until todo.empty?
+      path = todo.pop
+      st = File.lstat(path)
+      bad << "#{path} has #{st.uid}:#{st.gid}" if st.uid != uid || st.gid != gid
+      next unless st.directory?
+      Dir.entries(path).each do |name|
+        next if name == "." || name == ".."
+        todo << File.join(path, name)
+      end
+    end
+    puts bad.sort
+  ' "$data" "$uid" "$gid" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    printf 'cannot inspect seeded agent data under %s: %s\n' \
+      "$data" "$(printf '%s\n' "$bad" | /usr/bin/tail -n 20)" >&2
+    return 1
+  fi
+  if [[ -z $bad ]]; then
+    return 0
+  fi
+  printf 'seeded agent data entries must belong to %s (uid %s, gid %s):\n%s\n' \
+    "$account_name" "$uid" "$gid" "$(printf '%s\n' "$bad" | /usr/bin/head -n 20)" >&2
+  return 77
 }
 
 pr_run_daemon_staging() {
@@ -1356,24 +1539,32 @@ pr_run_daemon_staging() {
   out=$(pr_sudo /opt/underground/bin/ug-tools --root "$PR_ROOT" 2>&1) || rc=$?
   printf '%s\n' "$out"
   (( rc == 0 )) || {
-    printf 'installed ug-tools staging failed with exit %s\n' "$rc" >&2
+    printf 'installed ug-tools staging failed with exit %s: %s\n' \
+      "$rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
     return 1
   }
   pr_assert_daemon_staged "$PR_ROOT/tools/result.json" "$PR_TOOL" "$OMP_OLD" "$OMP_NEW" "$PR_COMMIT" || return 1
-  [[ $(readlink "$PR_ROOT/tools/$PR_TOOL/current") == "$OMP_OLD" ]] || {
-    printf 'daemon staging changed the current release\n' >&2
-    return 1
-  }
+  pr_current_is_old "$PR_ROOT" "$PR_TOOL" 'daemon staging changed the current release' || return 1
   return 0
 }
 
+# The proof root belongs to root; read its current link as root, as the daemon does.
+pr_current_is_old() {
+  local root=$1 tool=$2 message=$3 got='' rc=0
+  # stat is on the privileged allow-list; -f %Y prints the link target on macOS.
+  got=$(pr_sudo /usr/bin/stat -f '%Y' -- "$root/tools/$tool/current" 2>&1) || rc=$?
+  (( rc == 0 )) && [[ $got == "$OMP_OLD" ]] && return 0
+  printf '%s\n' "$message" >&2
+  printf 'info: current link as root: exit %s, value [%s], expected [%s]\n' "$rc" "$got" "$OMP_OLD" >&2
+  printf 'info: current link as %s: [%s]\n' "$(/usr/bin/id -un)" \
+    "$(/usr/bin/readlink "$root/tools/$tool/current" 2>&1)" >&2
+  printf 'info: %s\n' "$(pr_sudo /usr/bin/stat -f '%Sp %Su:%Sg %N' -- "$root" "$root/tools" \
+    "$root/tools/$tool" "$root/tools/$tool/current" "$root/tools/$tool/$OMP_OLD" 2>&1)" >&2
+  return 1
+}
+
 pr_json_value() {
-  local json=$1 expr=$2
-  printf '%s\n' "$json" | "$PR_RUBY" -rjson -e '
-d = JSON.parse(STDIN.read)
-v = eval(ARGV[0])
-print v.is_a?(String) ? v : v.to_s
-' "$expr"
+  json_text_field "$1" "$2"
 }
 
 pr_recover_action() {
@@ -1391,7 +1582,7 @@ pr_recover_action() {
 
 pr_run_recovery() {
   local root=$1 tool=$2
-  local out digest pair pairs pair_digest placeholder
+  local out digest pair pairs pair_digest placeholder tar_rc
   local t0 t1 t2 t3 t4 t_prepare t_protect t_try t_revert t_verify total_start t_end
 
   t0=$(pr_now_ms)
@@ -1428,10 +1619,7 @@ pr_run_recovery() {
   t_revert=$((t4 - t3))
   printf 'ug-recover revert: %s\n' "$out"
   pr_assert_metadata "$root/recovery.json" "$tool" "$OMP_OLD" "$OMP_NEW" reverted "" || return 1
-  [[ $(readlink "$root/tools/$tool/current") == "$OMP_OLD" ]] || {
-    printf 'revert did not restore the previous current release\n' >&2
-    return 1
-  }
+  pr_current_is_old "$root" "$tool" 'revert did not restore the previous current release' || return 1
 
   out=$(pr_recover_action verify) || return 1
   [[ $(pr_json_value "$out" 'd["version"]') == "$OMP_OLD" ]] || {
@@ -1444,18 +1632,21 @@ pr_run_recovery() {
   # Reopen a copy of the restored history with the old OMP 19.8.9.
   local vdir="$root/verify-copy"
   pr_sudo /bin/mkdir -m 700 "$vdir" || return 1
-  pr_sudo /bin/chown "$account_uid" "$vdir" || return 1
+  pr_sudo /usr/sbin/chown "$account_uid" "$vdir" || return 1
   for placeholder in home tmp sessions; do
     pr_agent_run "$account_name" /bin/mkdir -m 700 "$vdir/$placeholder" || return 1
   done
   pr_agent_run "$account_name" /bin/cp -R -- "$PR_AGENT_DATA/sessions/." "$vdir/sessions/" || return 1
+  local verify_rc=0
   out=$(pr_agent_run "$account_name" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME="$vdir/home" TMPDIR="$vdir/tmp" /usr/bin/ruby \
     "$root/config/$PR_COMMIT/trial-driver.rb" verify \
-    "$root/tools/$tool/$OMP_OLD/omp" "$vdir/sessions" "$vdir/home" "$vdir/tmp" 2>&1) || {
-    printf 'old OMP could not reopen the restored history: %s\n' "$out" >&2
+    "$root/tools/$tool/$OMP_OLD/omp" "$vdir/sessions" "$vdir/home" "$vdir/tmp" 2>&1) || verify_rc=$?
+  if (( verify_rc != 0 )); then
+    printf 'old OMP could not reopen the restored history (exit %s): %s\n' \
+      "$verify_rc" "$(printf '%s\n' "$out" | /usr/bin/tail -n 20)" >&2
     return 1
-  }
+  fi
   printf 'timings rollback reopen: %s\n' "$out"
   pr_clear_account_tree "$vdir" || return 1
 
@@ -1468,8 +1659,13 @@ pr_run_recovery() {
   }
   /bin/rm -f "$work/pr-recovery-state.json"
   mkdir -m 700 "$work/pr-failed-sessions" || return 1
+  tar_rc=0
   pr_sudo /usr/bin/tar -C "$root/recovery/failed/$tool/$slot/data/.local/state/ug-data/$tool/sessions" -cf - . |
-    /usr/bin/tar -C "$work/pr-failed-sessions" -xf - || return 1
+    /usr/bin/tar -C "$work/pr-failed-sessions" -xf - || tar_rc=$?
+  if (( tar_rc != 0 )); then
+    printf 'cannot extract the preserved failed trial bundle (exit %s)\n' "$tar_rc" >&2
+    return 1
+  fi
   local failed_timings
   failed_timings=$(pr_verify_failed_bundle "$work/pr-failed-sessions" \
     "synthetic-recovery-appended-turn-${work_token}" \
@@ -1498,6 +1694,77 @@ pr_run_recovery() {
   return 0
 }
 
+pr_collect_run() {
+  local name=$1 rc=0 err="$work/pr-collect-$1.err" err_text='' flat=''
+  PR_PROOF_TOTAL=$((PR_PROOF_TOTAL + 1))
+  /bin/rm -f -- "$err" 2>/dev/null || true
+  set +e
+  (
+    set -Eeuo pipefail
+    "$name"
+  ) 2>"$err"
+  rc=$?
+  set -e
+  if [[ -s $err ]]; then
+    err_text=$(/usr/bin/tail -n 20 "$err")
+    flat=$(printf '%s\n' "$err_text" | /usr/bin/tr '\n' ' ')
+  fi
+  if (( rc != 0 )); then
+    PR_FAIL_COUNT=$((PR_FAIL_COUNT + 1))
+    printf 'FAIL: %s (exit %s)\n' "$name" "$rc" >&2
+    [[ -z $err_text ]] || printf '%s\n' "$err_text" >&2
+    if [[ -n $flat ]]; then
+      PR_FAIL_SUMMARIES+=("FAIL: $name (exit $rc): $flat")
+    else
+      PR_FAIL_SUMMARIES+=("FAIL: $name (exit $rc)")
+    fi
+  elif [[ -n $err_text ]]; then
+    printf '%s\n' "$err_text" >&2
+  fi
+  /bin/rm -f -- "$err" 2>/dev/null || true
+  return 0
+}
+
+pr_proof_installed_retained() {
+  local after
+  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || return $?
+  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || return $?
+  after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
+    "$work/pr-state-after.json" "$work/pr-result-after.json") || return $?
+  /bin/rm -f -- "$work/pr-state-after.json" "$work/pr-result-after.json" || return $?
+  pr_assert_equal_retained "$retained_before" "$after" || return $?
+  pr_ok 'installing the runtime kept the retained tool selection and state unchanged'
+}
+
+pr_proof_recovery() {
+  local total_start total_end
+  total_start=$(pr_now_ms) || return $?
+  pr_run_recovery "$PR_ROOT" "$PR_TOOL" || return $?
+  total_end=$(pr_now_ms) || return $?
+  printf 'timings total: %sms\n' "$((total_end - total_start))"
+  pr_ok 'OMP trial opened and appended synthetic sessions, restart reopened history, revert restored 19.8.9 and old OMP reopened it'
+}
+
+pr_proof_removed_retained() {
+  local after
+  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || return $?
+  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || return $?
+  after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
+    "$work/pr-state-after.json" "$work/pr-result-after.json") || return $?
+  /bin/rm -f -- "$work/pr-state-after.json" "$work/pr-result-after.json" || return $?
+  pr_assert_equal_retained "$retained_before" "$after" || return $?
+  pr_ok 'retained OMP/gh releases, current links, wish selection, result and state entries are unchanged'
+}
+
+pr_print_fail_summary() {
+  local line
+  printf '\n' >&2
+  for line in ${PR_FAIL_SUMMARIES[@]+"${PR_FAIL_SUMMARIES[@]}"}; do
+    printf '%s\n' "$line" >&2
+  done
+  printf 'FAIL %s of %s proofs\n' "$PR_FAIL_COUNT" "$PR_PROOF_TOTAL" >&2
+}
+
 pr_main() {
   pr_parse_args "$@"
   PR_PROOF_PREFIX=/private/tmp/ug-prove-recovery.
@@ -1506,6 +1773,9 @@ pr_main() {
 
   repo=$PR_REPO
   step_config=$PR_CONFIG
+  PR_PROOF_TOTAL=0
+  PR_FAIL_COUNT=0
+  PR_FAIL_SUMMARIES=()
   pr_step 'Preflight the proof account, retained stores and host config'
   preflight || exit $?
   export NO_COLOR=1
@@ -1524,7 +1794,8 @@ pr_main() {
   mkdir -p "$PR_STAGE" || pr_die 'cannot make the proof staging folder' 1
   chmod 700 "$PR_STAGE" || pr_die 'cannot protect the proof staging folder' 1
 
-  PR_TOOL="${PR_TOOL_PREFIX}${work_token:0:12}"
+  # The installer checks the name that the binary reports (omp/<version>); the root and data folder stay isolated.
+  PR_TOOL=omp
   PR_COMMIT=$("$RUBY" -rsecurerandom -e 'print SecureRandom.hex(20)') || pr_die 'cannot generate a proof commit id' 1
   [[ $PR_COMMIT =~ ^[0-9a-f]{40}$ ]] || pr_die 'generated proof commit id is invalid' 1
   PR_AGENT_DATA="/Users/$account_name/.local/state/ug-data/$PR_TOOL"
@@ -1534,7 +1805,7 @@ pr_main() {
     pr_die 'cannot read retained tool state' 1
   pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-before.json" || \
     pr_die 'cannot read retained tool result' 1
-  local retained_before retained_after
+  local retained_before
   retained_before=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
     "$work/pr-state-before.json" "$work/pr-result-before.json") || \
     pr_die 'cannot snapshot retained tool selection and state' 1
@@ -1558,21 +1829,18 @@ pr_main() {
     pr_die 'published status did not confirm the preserved tool selection' 1
   pr_ok "installed ug-recover matches the reviewed checkout; status ok at $(short "$good_commit")"
 
-  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || \
-    pr_die 'cannot read retained tool state after install' 1
-  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || \
-    pr_die 'cannot read retained tool result after install' 1
-  retained_after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
-    "$work/pr-state-after.json" "$work/pr-result-after.json") || \
-    pr_die 'cannot snapshot retained state after install' 1
-  /bin/rm -f "$work/pr-state-after.json" "$work/pr-result-after.json"
-  pr_assert_equal_retained "$retained_before" "$retained_after" || \
-    pr_die 'installing the runtime changed the retained tool selection or state' 1
+  pr_collect_run pr_proof_installed_retained
 
   pr_step 'Prepare the unique agent data folder and isolated root-owned proof root'
   pr_prepare_agent_data || pr_die 'cannot prepare the unique agent data folder' 77
   pr_create_proof_root "$PR_STAGE" || pr_die 'cannot create the isolated proof root' 1
   pr_seed_sessions "$PR_ROOT" "$PR_STAGE" || pr_die 'cannot seed synthetic OMP sessions' 1
+  local account_gid
+  account_gid=$(/usr/bin/id -g "$account_name" 2>/dev/null) || \
+    pr_die 'cannot read the agent account primary gid' 77
+  [[ $account_gid =~ ^[0-9]+$ ]] || pr_die 'the agent account has an invalid primary gid' 77
+  pr_check_seeded_owner "$PR_AGENT_DATA" "$account_uid" "$account_gid" || \
+    pr_die 'seeded agent data entries are not owned by the agent account' 77
   pr_ok "isolated root $PR_ROOT and unique data $PR_AGENT_DATA"
 
   pr_step 'Stage 19.8.12 with the installed tools daemon without switching current'
@@ -1580,12 +1848,7 @@ pr_main() {
   pr_ok "staged 19.8.12 in the isolated root; current remains $OMP_OLD"
 
   pr_step 'Prove paired OMP trial and rollback with installed ug-recover production mode'
-  local total_start total_end
-  total_start=$(pr_now_ms)
-  pr_run_recovery "$PR_ROOT" "$PR_TOOL" || pr_die 'ug-recover trial or rollback proof failed' 1
-  total_end=$(pr_now_ms)
-  printf 'timings total: %sms\n' "$((total_end - total_start))"
-  pr_ok 'OMP trial opened and appended synthetic sessions, restart reopened history, revert restored 19.8.9 and old OMP reopened it'
+  pr_collect_run pr_proof_recovery
 
   pr_step 'Remove the isolated proof root and unique agent data folder'
   pr_cleanup_proof_root || pr_die 'cannot clean the isolated proof root' 1
@@ -1594,18 +1857,15 @@ pr_main() {
   pr_step 'Remove the sync and tools runtime with tests/prove-tools helpers'
   remove_runtime || pr_die 'runtime removal failed' 1
 
-  pr_copy_root_file "$folder/tools/.tools-state.json" "$work/pr-state-after.json" || \
-    pr_die 'cannot read retained tool state after removal' 1
-  pr_copy_root_file "$folder/tools/result.json" "$work/pr-result-after.json" || \
-    pr_die 'cannot read retained tool result after removal' 1
-  retained_after=$(pr_snapshot_retained "$folder/tools" "$folder/wish/tools.json" \
-    "$work/pr-state-after.json" "$work/pr-result-after.json") || \
-    pr_die 'cannot snapshot retained state after removal' 1
-  /bin/rm -f "$work/pr-state-after.json" "$work/pr-result-after.json"
-  pr_assert_equal_retained "$retained_before" "$retained_after" || \
-    pr_die 'the proof changed the retained tool selection or state' 1
-  pr_ok 'retained OMP/gh releases, current links, wish selection, result and state entries are unchanged'
+  pr_collect_run pr_proof_removed_retained
 
+  if (( PR_FAIL_COUNT > 0 )); then
+    pr_remove_work_artifacts
+    safe_remove_work || printf 'cleanup left the fresh work folder at %s\n' "${work_real:-$work}" >&2
+    trap - EXIT INT TERM HUP
+    pr_print_fail_summary
+    exit 1
+  fi
   pr_remove_work_artifacts
   safe_remove_work || pr_die 'cannot remove the work folder' 1
   trap - EXIT INT TERM HUP

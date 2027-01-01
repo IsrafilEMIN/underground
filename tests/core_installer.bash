@@ -1148,14 +1148,20 @@ t_47_19() {
   wrapper=$bin/ug-tools
   /usr/bin/ruby -e 'File.write(ARGV[0], "File.write(#{ARGV[1].dump}, %q(loaded))\n")' \
     "$lib/tools-service.rb" "$marker" || fail 'cannot write fake ruby lib'
-  printf 'module UG; module Tools; end; end\n' >"$lib/tools.rb" || fail 'cannot write fake tools lib'
-  chmod 644 "$lib/tools-service.rb" "$lib/tools.rb"
-  chmod 664 "$lib/tools.rb"
-  rc=0
-  "$wrapper" --root "$root" --stage-user none >/dev/null 2>"$base/err" || rc=$?
-  assert_eq 77 "$rc" "a group-writable ruby lib is refused before loading ($(<"$base/err"))"
-  [[ ! -e $marker ]] || fail 'the wrapper loaded ruby code before checking modes'
-  chmod 644 "$lib/tools.rb"
+  local dep
+  chmod 644 "$lib/tools-service.rb"
+  for dep in tools.rb files.rb process.rb paths.rb result.rb schema.rb exit-codes; do
+    : >"$lib/$dep" || fail "cannot stage $dep"
+    chmod 644 "$lib/$dep"
+  done
+  for dep in "$lib"/*; do
+    chmod 664 "$dep"
+    rc=0
+    "$wrapper" --root "$root" --stage-user none >/dev/null 2>"$base/err" || rc=$?
+    assert_eq 77 "$rc" "a group-writable ${dep##*/} is refused before loading ($(<"$base/err"))"
+    [[ ! -e $marker ]] || fail "the wrapper loaded ruby code before checking ${dep##*/}"
+    chmod 644 "$dep"
+  done
   mv "$lib" "$root/lib-real"
   ln -s "$root/lib-real" "$lib"
   rc=0
@@ -1186,8 +1192,10 @@ t_47_20() {
   /usr/bin/ruby -e 'File.write(ARGV[0], "#!/bin/bash\nprintf loaded > #{ARGV[1].dump}\nexit 0\n")' \
     "$lib/install-tool.bash" "$marker" || fail 'cannot write fake installer lib'
   : >"$lib/base.bash"
+  : >"$lib/tools.rb"
+  : >"$lib/files.rb"
   : >"$lib/exit-codes"
-  chmod 644 "$lib/install-tool.bash" "$lib/base.bash" "$lib/exit-codes"
+  chmod 644 "$lib/install-tool.bash" "$lib/base.bash" "$lib/tools.rb" "$lib/files.rb" "$lib/exit-codes"
   chmod 664 "$lib/base.bash"
   rc=0
   "$wrapper" --name demo >/dev/null 2>"$base/err" || rc=$?
@@ -1324,4 +1332,30 @@ EOF
   [[ ! -e $IN47_STORE/demo/current && ! -L $IN47_STORE/demo/current ]] || fail 'a failed first install made a current link'
   [[ ! -e $IN47_STORE/demo/1.0.0 ]] || fail 'a failed first install stored a version'
   in47_cleanup_fixture
+}
+
+# The root wrappers check their folders before they trust lib/. A root-owned sticky folder such as
+# /private/tmp may be above the root, but never be the root itself; macOS stat must keep the sticky bit.
+t_47_98() {
+  local sticky=/tmp wrapper defs rc out
+  [[ -d /private/tmp && ! -L /private/tmp ]] && sticky=/private/tmp
+  for wrapper in ug-install-tool ug-tools ug-recover; do
+    defs=$(/usr/bin/awk '
+      /^w_[a-z_]+\(\) \{.*\}$/ { print; next }
+      /^w_[a-z_]+\(\) \{/ { keep = 1 }
+      keep { print }
+      keep && /^}$/ { keep = 0 }
+    ' "$UG_REPO_ROOT/core/bin/$wrapper") || fail "cannot read the $wrapper checks"
+    rc=0
+    out=$(/bin/bash -c "$defs"'
+      expected_uid=0
+      w_check_ancestors "$1"' _ "$sticky" 2>&1) || rc=$?
+    assert_eq 0 "$rc" "$wrapper accepts the root-owned sticky folder $sticky above its root ($out)"
+    rc=0
+    out=$(/bin/bash -c "$defs"'
+      expected_uid=0
+      w_check_dir "$1"' _ "$sticky" 2>&1) || rc=$?
+    assert_eq 77 "$rc" "$wrapper refuses the sticky folder $sticky as its own folder"
+    assert_contains 'writable by' "$out" "$wrapper names the writable folder"
+  done
 }

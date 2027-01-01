@@ -11,13 +11,7 @@ TRIGGER='UG_PROOF_BEFORE and UG_PROOF_AFTER public snapshots recorded before and
 source "${BASH_SOURCE[0]%/*}/c13-common.bash"
 
 C13_51_WORK=''
-c13_51_cleanup() {
-  if [[ -n ${C13_51_WORK:-} && -d $C13_51_WORK && $C13_51_WORK == "${TMPDIR:-/tmp}"/ug-c13-51.* ]]; then
-    chmod -R u+rwx -- "$C13_51_WORK" 2>/dev/null || true
-    rm -rf -- "$C13_51_WORK" 2>/dev/null || true
-  fi
-}
-trap c13_51_cleanup EXIT
+trap 'proof_cleanup_tmp "${C13_51_WORK:-}" "${TMPDIR:-/tmp}/ug-c13-51.*"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -51,73 +45,12 @@ c13_record_independent() {
   chmod 700 "$work/terminal" "$work/home" || c13_die 'cannot close the record homes'
   c13_public_journey "$C13_ROOT" "$C13_PUBLISHED" "$work" 0
   c13_permitted_run "$C13_ROOT" "$work" "$UG_PROOF_SERVICE" "${UG_PROOF_SERVICE_ARG:---status}"
-  /usr/bin/ruby -rjson -e '
-def normalize(value)
-  case value
-  when Hash
-    value.each_with_object({}) do |(key, item), out|
-      next if key == "age_seconds"
-      out[key] = normalize(item)
-    end
-  when Array
-    value.map { |item| normalize(item) }
-  else
-    value
-  end
-end
-def normalize_mcp(rows)
-  rows.map do |row|
-    copy = row.dup
-    result = copy["result"]
-    if result.is_a?(Hash) && result["content"].is_a?(Array)
-      result = result.dup
-      result["content"] = result["content"].map do |part|
-        next part unless part.is_a?(Hash) && part["text"].is_a?(String) && part["text"].lstrip.start_with?("{")
-        item = part.dup
-        begin
-          item["text"] = JSON.generate(normalize(JSON.parse(part["text"])))
-        rescue JSON::ParserError
-          nil
-        end
-        item
-      end
-      copy["result"] = result
-    end
-    normalize(copy)
-  end
-end
-work = ARGV[0]
-status = normalize(JSON.parse(File.read(File.join(work, "status.json"))))
-client = normalize(JSON.parse(File.read(File.join(work, "client.json"))))
-api = normalize(JSON.parse(File.read(File.join(work, "api.json"))))
-client_log = normalize(JSON.parse(File.read(File.join(work, "client-log.json"))))
-client_events = normalize(JSON.parse(File.read(File.join(work, "client-events.json"))))
-api_log = normalize(JSON.parse(File.read(File.join(work, "api-log.json"))))
-api_events = normalize(JSON.parse(File.read(File.join(work, "api-events.json"))))
-services = normalize(JSON.parse(File.read(File.join(work, "services.json"))))
-switch_view = normalize(JSON.parse(File.read(File.join(work, "switch-services.json"))))
-log_rows = File.read(File.join(work, "log.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) }
-events = File.read(File.join(work, "events-replay.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) }
-mcp = normalize_mcp(File.read(File.join(work, "mcp.jsonl")).lines.map(&:strip).reject(&:empty?).map { |line| JSON.parse(line) })
-run = normalize(JSON.parse(File.read(File.join(work, "run.json"))))
-out = {
-  "phase" => ARGV[1],
-  "status" => status,
-  "client" => client,
-  "api" => api,
-  "client_log" => client_log,
-  "client_events" => client_events,
-  "api_log" => api_log,
-  "api_events" => api_events,
-  "mcp" => mcp,
-  "services" => services,
-  "switch" => switch_view,
-  "log" => log_rows,
-  "events" => events,
-  "run" => run
-}
-File.write(ARGV[2], JSON.generate(out) + "\n")
-abort "missing stream id" unless status["stream_id"].is_a?(String) && !status["stream_id"].empty?
+  /usr/bin/ruby -rjson -e "$(c13_snapshot_ruby_helpers)" -e '
+work, phase, out = ARGV[0, 3]
+views = c13_snapshot_views(work)
+run = c13_read_json(File.join(work, "run.json"))
+File.write(out, JSON.generate({"phase" => phase}.merge(views).merge("run" => run)) + "\n")
+abort "missing stream id" unless views["status"]["stream_id"].is_a?(String) && !views["status"]["stream_id"].empty?
 ' "$work" "$phase" "$out" || c13_die 'cannot write the independence snapshot'
   rm -rf -- "$work" 2>/dev/null || true
   C13_51_WORK=''

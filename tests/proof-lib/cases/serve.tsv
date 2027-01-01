@@ -1,0 +1,5 @@
+id	input	expected_exit	expected_text	expected_effect
+C11.01	simulated Serve on test port 19443; add owned routes /alpha and /beta to loopback upstreams with a verified disposable TLS client; remove /beta then /alpha	0	-	routes_added_exact_https_removed_serve_restored
+C11.02	temporary CA verifies HTTPS on test port 19443; requests /alpha and /beta return 200 upstream bodies; requests /, /gamma and /alpha/extra return 404	0	-	exact_paths_200_other_paths_404
+C11.15	test certificate cache kept after removing the last owned route on port 19443; client requests /alpha	0	-	cached_certificate_not_counted_as_route
+C11.16	explicit approved withdrawal removes route service report from services.yml; delivered commit sync stops the job and restores the initial Serve status before job teardown	0	-	withdrawal_stopped_job_restored_serve_before_teardown

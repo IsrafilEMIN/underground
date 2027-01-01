@@ -33,13 +33,15 @@ umask 077
 case_name=C02.02
 proof_name=firewall_restored_before_remote_exposure
 
+# shellcheck source=tests/proof-lib/drivers.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/drivers.bash" || exit 70
+# shellcheck source=tests/proof-lib/firewall.bash
+source "${BASH_SOURCE[0]%/*}/../proof-lib/firewall.bash" || exit 70
 skip() {
-  printf 'skip %s %s: %s; external proof trigger: sudo tests/proof-drivers/firewall-boot-restore.bash\n' "$case_name" "$proof_name" "$1" >&2
-  exit 77
+  driver_skip "$case_name" "$proof_name" "$1" 'sudo tests/proof-drivers/firewall-boot-restore.bash'
 }
 die() {
-  printf 'FAIL %s %s: %s\n' "$case_name" "$proof_name" "$1" >&2
-  exit 1
+  driver_die "$case_name" "$proof_name" "$1"
 }
 usage() {
   printf 'usage: firewall-boot-restore.bash\n' >&2
@@ -86,36 +88,6 @@ repo=$(CDPATH='' cd -P "${script%/*}/../.." && pwd -P) || die 'cannot find the s
 [[ -f $repo/core/lib/base.bash && -f $repo/core/lib/firewall.bash && -f $repo/core/lib/firewall-load ]] ||
   die "cannot find the firewall library in $repo"
 
-expected_rules() {
-  cat <<'EOF'
-pass in quick on lo0 all
-pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22
-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 22
-pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
-pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
-pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
-pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
-block return in quick proto tcp from any to any port 22
-block return in quick proto udp from any to any port 8377
-block return in quick proto tcp from any to any port 443
-block return in quick all
-EOF
-}
-normalize_rules() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
-}
-contains() {
-  case $2 in
-    *"$1"*) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-line_equals() {
-  printf '%s\n' "$2" | awk -v want="$1" '
-    { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); if (line == want) found = 1 }
-    END { exit !found }
-  '
-}
 assert_file() {
   local path=$1 want_mode=$2 what=$3 mode owner
   mode=$(root_cmd /usr/bin/stat -f '%Lp' -- "$path" 2>/dev/null) || die "cannot read the mode of $what $path"
@@ -171,6 +143,7 @@ ug_trusted_owner=root
 ug_core_src=$repo/core
 # shellcheck source=/dev/null
 source "$repo/core/lib/base.bash" || die "cannot read $repo/core/lib/base.bash"
+source "$repo/core/lib/launchd.bash" || die "cannot read $repo/core/lib/launchd.bash"
 # shellcheck source=/dev/null
 source "$repo/core/lib/firewall.bash" || die "cannot read $repo/core/lib/firewall.bash"
 ug_firewall_prod_conf_check || die "$conf does not match the protected production config"

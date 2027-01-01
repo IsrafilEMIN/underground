@@ -109,7 +109,7 @@ RUBY
 
 cp_fixture() {
   ug_mktemp_dir
-  CP_T=$UG_TMPDIR
+  CP_T=$(cd "$UG_TMPDIR" && pwd -P) || fail 'cannot resolve the placement fixture root'
   CP_ROOT=$CP_T/root
   CP_STORE=$CP_ROOT/config
   CP_DATA=$CP_ROOT/owner
@@ -1514,7 +1514,7 @@ cp_runner_check() {
     manifest_path, root, role, home, program = ARGV
     runner = UG::Services::Runner.new(root, JSON.parse(File.read(manifest_path)), role)
     out = begin
-      { "ok" => runner.writable_check!({ "argv" => [program] }, home) }
+      { "ok" => runner.writable_layout!({ "argv" => [program] }, home) }
     rescue UG::Error => e
       { "error" => { "code" => e.code, "id" => e.id, "message" => e.message, "action" => e.action } }
     end
@@ -2226,6 +2226,12 @@ t_45_30() {
   printf '{bad\n' >"$journal"
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
   cp_err 77 'malformed journal JSON is refused'
+  : >"$journal"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 77 'an empty journal cannot be treated as an absent journal'
+  assert_eq withdrawal-unsafe "$(cp_err_field id)" 'the empty journal reports unsafe withdrawal'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the empty journal keeps the active delivery'
+  [[ ! -e $CP_CALLS && -f $journal && ! -s $journal ]] || fail 'the empty journal must remain untouched'
   cp "$save" "$journal" || fail 'cannot restore the saved journal'
   /usr/bin/ruby -rjson -e 'p=ARGV[0]; d=JSON.parse(File.read(p)); d["format"]=2; File.write(p, JSON.generate(d))' "$journal"
   cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
@@ -2509,4 +2515,267 @@ t_42_56() {
   local file=$CP_STORE/current/a.txt
   chmod 4644 "$file" || fail 'cannot set a special mode bit'
   c04_guard_expect "$file" 'special mode bits'
+}
+
+t_42_58() {
+  cp_fixture
+  local old=$CP_COMMIT new=$CP_COMMIT2
+  mkdir -p "$CP_DATA/places" "$CP_STORE/$old" "$CP_STORE/$new" || fail 'cannot make prune fixture folders'
+  chmod 700 "$CP_DATA/places" || fail 'cannot protect the manifest folder'
+  printf 'old\n' >"$CP_STORE/$old/a"
+  printf 'new\n' >"$CP_STORE/$new/a"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$old" >"$CP_DATA/places/$old.json"
+  printf '{"format":1,"commit":"%s","source_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","links":{},"keys":[],"drop":[]}\n' "$new" >"$CP_DATA/places/$new.json"
+  chmod 600 "$CP_DATA/places/$old.json" "$CP_DATA/places/$new.json"
+  touch -t 202001010000 "$CP_STORE/$old/a" "$CP_DATA/places/$old.json" || fail 'cannot age old commit files'
+  touch -t 202001010000 "$CP_STORE/$old" || fail 'cannot age old commit folder'
+  [[ ! -e $CP_DATA/services.applied.json ]] || fail 'fixture unexpectedly has an applied services record'
+  /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rplaces - "$CP_ROOT" "$CP_STORE" "$CP_DATA" "$old" "$new" <<'RUBY' || fail 'prune_commits raised for a kept previous commit'
+root, store, data, old, new = ARGV
+config = { 'account' => { 'name' => 'agent', 'owner' => 'owner', 'folder' => root } }
+places = UG::Places.new(config, data, store)
+places.define_singleton_method(:active_reader?) { |commit| commit == old }
+abort 'active_reader stub is not active' unless places.send(:active_reader?, old)
+places.send(:prune_commits, new, [old])
+RUBY
+  [[ -f $CP_DATA/places/$old.json && -d $CP_STORE/$old ]] ||
+    fail 'a kept previous commit manifest and folder stay while it is active'
+  [[ -f $CP_DATA/places/$new.json && -d $CP_STORE/$new ]] ||
+    fail 'the active commit manifest and folder stay'
+}
+
+t_73_1() {
+  cp_fixture
+  cat >"$CP_SRC/values.yml" <<'YAML'
+MODEL: model-two
+ROOT: /opt/example
+YAML
+  cat >"$CP_SRC/models.yml" <<'YAML'
+# keep comment
+model: "@MODEL@"
+role: "owner/@MODEL@:high"
+root: "@ROOT@"
+literal: "@lowercase@"
+YAML
+  cat >"$CP_SRC/roles.yml" <<'YAML'
+keeping:
+  role: "owner/@MODEL@:high"
+YAML
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: models.yml
+    to: .config/models.yml
+    values: values.yml
+  - from: roles.yml
+    to: .config/roles.yml
+    values: values.yml
+YAML
+  cp_run 0
+  cp_ok
+  local stored=$CP_STORE/$CP_COMMIT/models.yml before_tree expected
+  expected=$'# keep comment\nmodel: "model-two"\nrole: "owner/model-two:high"\n'
+  expected+=$'root: "/opt/example"\nliteral: "@lowercase@"'
+  assert_eq "$expected" "$(<"$stored")" 'values render in the placed file and keep other bytes'
+  assert_eq $'keeping:\n  role: "owner/model-two:high"' "$(<"$CP_STORE/$CP_COMMIT/roles.yml")" \
+    'one values file renders several places'
+  [[ ! -e $CP_STORE/$CP_COMMIT/values.yml ]] || fail 'the values file is not placed'
+  assert_eq 444 "$(/usr/bin/ruby -e 'print((File.stat(ARGV[0]).mode & 0o777).to_s(8))' "$stored")" \
+    'the rendered file stays read only'
+  cp_run 0
+  cp_ok
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a repeated delivery reuses the rendered commit'
+  before_tree=$(tree_digest "$CP_ROOT")
+  cp "$CP_SRC/models.yml" "$CP_SRC2/models.yml" || fail 'cannot copy the template'
+  cp "$CP_SRC/roles.yml" "$CP_SRC2/roles.yml" || fail 'cannot copy the template'
+  cp "$CP_SRC/values.yml" "$CP_SRC2/values.yml" || fail 'cannot copy the values'
+  cp "$CP_SRC/places.yml" "$CP_SRC2/places.yml" || fail 'cannot copy the places'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'check mode validates values and changes nothing'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'check mode wrote a rendered commit'
+  printf 'MODEL: model-three\nROOT: /opt/example\n' >"$CP_SRC2/values.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_contains 'owner/model-three:high' "$(<"$CP_STORE/$CP_COMMIT2/roles.yml")" \
+    'changed values render a new generation'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the new rendered generation is active'
+}
+
+t_73_2() {
+  cp_fixture
+  printf 'stable\n' >"$CP_SRC/stable.txt"
+  printf 'places:\n  - from: stable.txt\n    to: .config/stable.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local current before_tree
+  current=$(readlink "$CP_STORE/current")
+  before_tree=$(tree_digest "$CP_ROOT")
+  printf 'KNOWN: value\n' >"$CP_SRC2/values.yml"
+  printf 'id: "@MISSING@"\n' >"$CP_SRC2/config.yml"
+  printf 'places:\n  - from: config.yml\n    to: .config/config.yml\n    values: values.yml\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'an unknown placeholder is refused'
+  assert_contains 'unknown placeholder' "$(cp_err_field message)" 'the refusal names the unknown placeholder'
+  assert_contains '@MISSING@' "$(cp_err_field message)" 'the refusal names the token'
+  assert_eq "$current" "$(readlink "$CP_STORE/current")" 'an unknown placeholder keeps current'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unknown placeholder changes nothing'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json ]] ||
+    fail 'an unknown placeholder wrote a commit or manifest'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'check mode refuses an unknown placeholder'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'a check refusal changes nothing'
+}
+
+t_73_3() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  local before_tree
+  before_tree=$(tree_digest "$CP_ROOT")
+  printf 'bad-name: text\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'an unsafe token name is refused'
+  assert_contains 'unsafe token name' "$(cp_err_field message)" 'the unsafe token message names the token rule'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unsafe token name changes nothing'
+  cat >"$CP_SRC/values.yml" <<'YAML'
+TOKEN: "two\nlines"
+YAML
+  cp_run 0
+  cp_err 78 'a value with a newline is refused'
+  assert_contains 'must be safe text' "$(cp_err_field message)" 'the unsafe value message names safe text'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unsafe value changes nothing'
+  cat >"$CP_SRC/values.yml" <<'YAML'
+TOKEN: "see @OTHER@"
+YAML
+  cp_run 0
+  cp_err 78 'a value with a placeholder is refused'
+  assert_contains 'must be safe text' "$(cp_err_field message)" 'the nested placeholder message names safe text'
+  printf 'KNOWN: ok\n' >"$CP_SRC/values.yml"
+  printf 'id: "@1BAD@"\n' >"$CP_SRC/a.txt"
+  cp_run 0
+  cp_err 78 'a malformed placeholder is refused'
+  assert_contains 'unknown placeholder' "$(cp_err_field message)" 'a malformed token counts as unknown'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'unsafe values change nothing'
+}
+
+t_73_4() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'KNOWN: value\n' >"$CP_SRC/values.yml"
+  printf 'KNOWN: other\n' >"$CP_SRC/other.yml"
+  local before_tree
+  before_tree=$(tree_digest "$CP_ROOT")
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: a.txt
+    to: .config/a.txt
+    values: values.yml
+  - from: a.txt
+    to: .config/b.txt
+    values: other.yml
+YAML
+  cp_run 0
+  cp_err 78 'one source cannot use two values files'
+  assert_contains 'differ in values' "$(cp_err_field message)" 'the values conflict message is shown'
+  printf 'places:\n  - from: a.txt\n    values: /etc/passwd\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'an absolute values path is refused'
+  mkdir -p "$CP_SRC/dir"
+  printf 'inside\n' >"$CP_SRC/dir/file"
+  printf 'places:\n  - from: dir\n    to: .config/dir\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a folder source cannot use values'
+  assert_contains 'values needs a plain file source' "$(cp_err_field message)" \
+    'the folder refusal names the plain file rule'
+  printf 'places:\n  - from: tool:gh/bin/gh\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a tool source cannot use values'
+  assert_contains 'values can be used only with a plain file' "$(cp_err_field message)" \
+    'the tool refusal names the plain file rule'
+  printf 'places:\n  - from: key:k\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a key source cannot use values'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  printf -- '- one\n- two\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'a values file that is not a map is refused'
+  assert_contains 'must hold a map' "$(cp_err_field message)" 'the values map refusal is named'
+  printf 'KNOWN: [unclosed\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'invalid values YAML is refused'
+  assert_contains 'is not valid YAML' "$(cp_err_field message)" 'the values YAML refusal is named'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'invalid values declarations change nothing'
+  printf 'KNOWN: value\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_ok
+  assert_eq 'a' "$(<"$CP_STORE/$CP_COMMIT/a.txt")" 'values without tokens keep the source bytes'
+}
+
+t_74_2() {
+  cp_fixture
+  local marker=KEYVALUE-SERVICE-SECRET-74-2
+  printf '%s\n' "$marker" >"$CP_KEYS/api-token"
+  chmod 600 "$CP_KEYS/api-token"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'places: []\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC/services.yml"
+  printf '    secret_env:\n      TOKEN: api-token\n' >>"$CP_SRC/services.yml"
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"readable"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_ok
+  local key=$CP_STORE/keys/api-token
+  assert_eq "$marker" "$(<"$key")" 'the service secret key is copied to the store'
+  assert_eq 600 "$(stat -f '%Lp' "$key")" 'the service secret key file is owner only'
+  assert_eq " 0: user:$CP_ME allow read" "$(/bin/ls -le "$key" | sed '1d')" \
+    'the service secret key grants read to the agent'
+  local body
+  body=$(<"$CP_DATA/services/$CP_COMMIT.json")
+  [[ $body != *"$marker"* ]] || fail 'the service secret value leaked to the services manifest'
+  assert_contains 'api-token' "$body" 'the services manifest names the opaque key'
+  printf 'format: 1\ntools: []\n' >"$CP_SRC2/tools.yml"
+  printf 'places: []\n' >"$CP_SRC2/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC2/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC2/services.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  [[ ! -e $key ]] || fail 'a dropped service secret key stays in the store'
+}
+
+t_74_3() {
+  cp_fixture
+  printf 'VALUE-74-3\n' >"$CP_KEYS/api-token"
+  chmod 600 "$CP_KEYS/api-token"
+  printf 'format: 1\ntools: []\n' >"$CP_SRC/tools.yml"
+  printf 'places: []\n' >"$CP_SRC/places.yml"
+  printf 'format: 1\nservices:\n  - name: one\n' >"$CP_SRC/services.yml"
+  printf '    run: ["store:app"]\n    when: always\n' >>"$CP_SRC/services.yml"
+  printf '    secret_env:\n      TOKEN: api-token\n' >>"$CP_SRC/services.yml"
+  export CP_GRANTS='{}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'an undeclared service secret is refused'
+  assert_contains 'services.yml: key not granted' "$(cp_err_field message)" \
+    'the refusal names services.yml'
+  assert_contains 'ask owner to grant opaque key' "$(cp_err_field action)" \
+    'the refusal asks for a grant'
+  [[ ! -e $CP_STORE/keys/api-token && ! -e $CP_STORE/current ]] ||
+    fail 'a refused service secret reached the store'
+  export CP_GRANTS='{"api-token":{"audience":"other","access":"readable"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'a service secret for another audience is refused'
+  assert_contains 'mismatched audience' "$(cp_err_field message)" 'the audience mismatch is named'
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"mediated"}}'
+  cp_run 0 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_err 77 'a mediated service secret is refused'
+  assert_contains 'owner_only cannot be placed' "$(cp_err_field message)" \
+    'the mediated refusal is named'
+  export CP_GRANTS='{"api-token":{"audience":"agent","access":"readable"}}'
+  cp_run 1 "$CP_KEYS"
+  unset CP_GRANTS
+  cp_ok
+  [[ ! -e $CP_STORE/keys/api-token ]] || fail 'a check preview wrote a service secret key'
 }

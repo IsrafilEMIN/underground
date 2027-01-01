@@ -13,11 +13,11 @@ case $# in
   2) [[ $1 == --case ]] || usage; row=$2 ;;
   *) usage ;;
 esac
-case $row in
-  C04.04) name=native_check_on_isolated_staged_copy ;;
-  C04.38) name=owner_only_not_in_staging ;;
-  *) usage ;;
-esac
+validator_lib=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../proof-lib" && pwd -P) || exit 70
+# shellcheck source=tests/proof-lib/result.bash
+source "$validator_lib/result.bash" || exit 70
+proof_case_row "$validator_lib/cases/validator-staging.tsv" "$row" || usage
+name=$PROOF_CASE_EFFECT
 skip() { echo "skip $row $name: $1; external proof trigger: sudo -n /bin/bash tests/proof-drivers/validator-staging-identity.bash --case $row"; exit 77; }
 fail() { echo "FAIL $row $name: $1" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || skip 'requires Darwin'
@@ -30,10 +30,18 @@ uid=$(id -u _ugstage 2>/dev/null) || skip 'missing _ugstage account'
 repo=$(cd "$(dirname "$0")/../.." && pwd -P) || fail 'cannot resolve repo'
 base=$(mktemp -d /private/tmp/ug-staging.XXXXXXXX) || fail 'cannot make fixture'
 cleanup() {
-  local rc=$?
+  local rc=$? rm_rc=0 rm_err=''
   trap - EXIT
-  rm -rf "$base" || fail 'cannot remove fixture'
-  if [[ $rc != 0 ]]; then fail 'staging proof failed'; fi
+  rm_err=$(/bin/rm -rf -- "$base" 2>&1) || rm_rc=$?
+  if (( rm_rc != 0 )); then
+    printf 'FAIL %s %s: cannot remove fixture %s (exit %s): %s\n' \
+      "$row" "$name" "$base" "$rm_rc" "$(printf '%s\n' "$rm_err" | /usr/bin/tail -n 20)" >&2
+    if (( rc == 0 )); then rc=1; fi
+  fi
+  if (( rc != 0 )); then
+    printf 'FAIL %s %s: staging proof failed with exit %s\n' "$row" "$name" "$rc" >&2
+    exit "$rc"
+  fi
   echo "PASS $row $name"
 }
 trap cleanup EXIT
@@ -87,4 +95,11 @@ end
 RUBY
 chmod 755 "$base"
 cd "$base"
-/usr/bin/sudo -n -u _ugstage /usr/bin/env -i PATH=/usr/bin:/bin HOME=/var/empty TMPDIR=/var/empty /usr/bin/ruby -I "$base/lib" "$base/probe.rb" "$base" "$uid"
+probe_rc=0
+probe_out=''
+probe_out=$(/usr/bin/sudo -n -u _ugstage /usr/bin/env -i PATH=/usr/bin:/bin HOME=/var/empty TMPDIR=/var/empty /usr/bin/ruby -I "$base/lib" "$base/probe.rb" "$base" "$uid" 2>&1) || probe_rc=$?
+if (( probe_rc != 0 )); then
+  printf 'FAIL %s %s: staging probe exited %s: %s\n' \
+    "$row" "$name" "$probe_rc" "$(printf '%s\n' "$probe_out" | /usr/bin/tail -n 20)" >&2
+  exit "$probe_rc"
+fi

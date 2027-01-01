@@ -17,9 +17,9 @@ Keep it outside the checkout. Record login references, never credentials
 or sessions. See `tests/retire-check.rb` for a synthetic example.
 
 ```bash
-core/bin/ug-retire-check inventory < "$HOME/private/transfer.json" &&
-core/bin/ug-retire-check restore < "$HOME/private/transfer.json" &&
-core/bin/ug-retire-check retire < "$HOME/private/transfer.json"
+migrate/ug-retire-check inventory < "$HOME/private/transfer.json" &&
+migrate/ug-retire-check restore < "$HOME/private/transfer.json" &&
+migrate/ug-retire-check retire < "$HOME/private/transfer.json"
 ```
 
 Each stage includes the previous checks. A pass means the supplied records
@@ -75,7 +75,7 @@ Use integer Unix seconds for times and JSON `true` for confirmed checks.
 
 ## Offline inventory, isolated restore copy and retirement review
 
-`core/bin/ug-inventory` never removes or overwrites data. It reads supplied
+`migrate/ug-migrate account` never removes or overwrites data. It reads supplied
 locations and records data, jobs and customizations with their SHA-256
 hashes, modes, sizes and owners. A root contains `data/`, `jobs/` and
 `customizations/` folders, or pass all three with `--data`, `--jobs` and
@@ -85,18 +85,18 @@ read; `restore` copies into a brand-new absent target and never changes the
 source. Keep the output private.
 
 ```bash
-core/bin/ug-inventory scan --root /path/to/account-export \
+migrate/ug-migrate account scan --root /path/to/account-export \
   --inactive-since 1780000000 --now 1781000000 --json > private/inventory.json
-core/bin/ug-inventory verify --manifest private/inventory.json \
+migrate/ug-migrate account verify --manifest private/inventory.json \
   --root /path/to/isolated-restored --evidence private/restore.json --json
-core/bin/ug-inventory restore --manifest private/inventory.json \
+migrate/ug-migrate account restore --manifest private/inventory.json \
   --source /path/to/account-export --target /path/to/new-isolated-restored \
   --evidence private/restore.json --json
-core/bin/ug-inventory return --manifest private/inventory.json \
+migrate/ug-migrate account return --manifest private/inventory.json \
   --source /path/to/old-snapshot --newer /path/to/new-account \
   --held /path/to/held-newer --target /path/to/restored-old \
   --evidence private/restore.json --json
-core/bin/ug-inventory retire --manifest private/inventory.json \
+migrate/ug-migrate account retire --manifest private/inventory.json \
   --root /path/to/isolated-restored --evidence private/restore.json --json
 ```
 

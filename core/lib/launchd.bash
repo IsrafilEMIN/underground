@@ -1,0 +1,148 @@
+# shellcheck shell=bash
+ug_launchd_xml_escape() {
+  local s=${1//&/&amp;}
+  s=${s//</&lt;}
+  printf '%s' "${s//>/&gt;}"
+}
+ug_launchd_render() {
+  local tpl=$1 line kv
+  shift
+  [[ -f $tpl && ! -L $tpl ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    for kv in "$@"; do
+      line=${line//@${kv%%=*}@/${kv#*=}}
+    done
+    printf '%s\n' "$line"
+  done <"$tpl"
+}
+ug_launchd_render_checked() {
+  local outvar=$1 prefix=$2 invalid=$3 render=$4 tmp
+  shift 4
+  tmp=$(mktemp "${ug_root_work:-${TMPDIR:-/tmp}}/$prefix.XXXXXX") || return 1
+  if ! "$render" "$@" >"$tmp"; then rm -f -- "$tmp"; return 1; fi
+  if [[ -x /usr/bin/plutil ]] && ! /usr/bin/plutil -lint "$tmp" >/dev/null 2>&1; then
+    printf '%s\n' "$invalid" >&2
+    rm -f -- "$tmp"
+    return 1
+  fi
+  printf -v "$outvar" %s "$tmp"
+}
+ug_launchd_write_plist() { ug_copy_file "$1" "$2" 644 "$3" "$4"; }
+ug_launchd_parent_ok() {
+  local parent
+  parent=$(ug_path /Library/LaunchDaemons) || return 1
+  [[ -d $parent && ! -L $parent ]] && ug_is_root_owned_path "$parent"
+}
+ug_launchd_system_boot_state() {
+  local label=$1 out
+  out=$(launchctl print-disabled system 2>/dev/null) || return 2
+  awk -v want="\"$label\"" '
+    { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+    /^disabled services = \{/ { seen = 1 }
+    index($0, want) == 1 {
+      rest = substr($0, length(want) + 1)
+      if (found++ || rest !~ /^[[:space:]]*=>[[:space:]]*[^[:space:];]+/) bad = 1
+      sub(/^[[:space:]]*=>[[:space:]]*/, "", rest); sub(/[[:space:];].*$/, "", rest)
+    }
+    END {
+      if (!seen || bad) exit 2
+      exit (found && rest != "enabled" && rest != "false") ? 1 : 0
+    }
+  ' <<<"$out"
+}
+ug_launchd_ruby() {
+  local src=${BASH_SOURCE[0]}
+  case $src in
+    */*) src=${src%/*}/launchd.rb ;;
+    *) src=launchd.rb ;;
+  esac
+  /usr/bin/ruby --disable-gems "$src" "$@"
+}
+ug_launchd_identity_check() {
+  local out=$1 path='' program='' user='' label='' type='' domain='' user_mode=none root_mode=0 key
+  local -a args=()
+  shift
+  while (($#)); do
+    case $1 in
+      --root) root_mode=1; shift ;;
+      --) shift; args=("$@"); break ;;
+      --path|--program|--user|--label|--type|--domain)
+        key=${1#--}
+        [[ $key != user ]] || user_mode=exact
+        printf -v "$key" %s "$2"
+        shift 2 ;;
+      *) return 2 ;;
+    esac
+  done
+  [[ -n $label || -z $path ]] || { label=${path##*/}; label=${label%.plist}; }
+  if [[ -z $type && $path == */Library/LaunchDaemons/* ]]; then type=LaunchDaemon; fi
+  if [[ -z $type && $path == */Library/LaunchAgents/* ]]; then type=LaunchAgent; fi
+  [[ -n $domain || $type != LaunchDaemon ]] || domain=system
+  [[ -n $label && -n $type && -n $domain && -n $path && -n $program ]] || return 1
+  printf '%s\n' "$out" | ug_launchd_ruby identity \
+    "$path" "$program" "$label" "$type" "$domain" "$user" "$user_mode" "$root_mode" -- ${args[@]+"${args[@]}"}
+}
+ug_launchd_job_state() {
+  printf '%s\n' "$1" | ug_launchd_ruby state
+}
+ug_launchd_job_running() {
+  local state runs code pid
+  IFS='|' read -r state runs code pid <<<"$(ug_launchd_job_state "$1")"
+  [[ $state == running || $pid =~ ^[1-9][0-9]*$ ]]
+}
+# ug_launchd_wait_idle PRINT_FN TRIES CHECK_FN MISSING_OK KIND NAME [ARGS...]
+ug_launchd_wait_idle() {
+  local print_fn=$1 tries=$2 check_fn=$3 missing_ok=$4 kind=$5 name=$6 out i=0
+  shift 6
+  [[ $tries =~ ^[0-9]+$ ]] || tries=180
+  while :; do
+    if ! out=$("$print_fn" "$@"); then
+      if (( missing_ok )); then return 0; fi
+      printf 'cannot read %s %s before unload\n' "$kind" "$name" >&2
+      return 1
+    fi
+    if [[ -n $check_fn ]] && ! "$check_fn" "$out"; then
+      printf '%s %s changed before unload\n' "$kind" "$name" >&2
+      return 1
+    fi
+    if ! ug_launchd_job_running "$out"; then return 0; fi
+    if (( i >= tries )); then
+      printf 'the %s %s is still running; not booted out\n' "$name" "$kind" >&2
+      return 1
+    fi
+    i=$((i + 1)); sleep 1
+  done
+}
+# ug_launchd_bootstrap DOMAIN PLIST LABEL TRIES PRECHECK_FN BOOTCHECK_FN
+ug_launchd_bootstrap() {
+  local domain=$1 plist=$2 label=$3 tries=$4 precheck=${5:-} bootcheck=${6:-} out i=0
+  [[ $tries =~ ^[0-9]+$ ]] || tries=5
+  while (( i < tries )); do
+    if [[ -n $precheck ]]; then
+      "$precheck" || { ug_sync_launch_rc=77; return 1; }
+    fi
+    if [[ -n $bootcheck ]]; then
+      if ! out=$("$bootcheck"); then printf '%s\n' "$out" >&2; return 1; fi
+    fi
+    if launchctl bootstrap "$domain" "$plist" >/dev/null 2>&1; then return 0; fi
+    i=$((i + 1)); (( i < tries )) && sleep 1
+  done
+  printf 'launchctl bootstrap of %s failed\n' "$label" >&2
+  return 1
+}
+ug_launchd_unload() {
+  local domain=$1 label=$2 print_fn=$3 check_fn=${4:-} wait_fn=${5:-} mismatch=$6 unload=$7 still=$8 absent_rc=${9:-} out rc=0
+  shift 9
+  "$print_fn" >/dev/null 2>&1 || return 0
+  out=$("$print_fn" 2>/dev/null) || out=''
+  if [[ -n $check_fn ]] && ! "$check_fn" "$out" "$@"; then printf '%s\n' "$mismatch" >&2; return 1; fi
+  if [[ -n $wait_fn ]]; then "$wait_fn" "$domain" || return 1; fi
+  if ! launchctl bootout "$domain/$label" >/dev/null 2>&1; then printf '%s\n' "$unload" >&2; return 1; fi
+  "$print_fn" >/dev/null 2>&1 || rc=$?
+  if [[ -n $absent_rc ]]; then
+    [[ $rc == "$absent_rc" ]] || { printf '%s\n' "$still" >&2; return 1; }
+  else
+    [[ $rc != 0 ]] || { printf '%s\n' "$still" >&2; return 1; }
+  fi
+  return 0
+}

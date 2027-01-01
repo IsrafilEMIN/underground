@@ -1,4 +1,8 @@
 # shellcheck shell=bash
+pd_move_id() {
+  printf '%s-%s\n' "$1" "$PS_PROOF_TOKEN"
+}
+
 pd_move() {
   ps_switch_capture --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" \
     --resource "$PS_PROOF_RES" --receipt "$PS_PROOF_REC" --move-id "$2" --wait "$3" on "$1"
@@ -44,7 +48,8 @@ pd_prepare_move() {
 }
 
 pd_accept() {
-  local service=$1 move=$2 marker=$3 before plist
+  local service=$1 move marker=$3 before plist
+  move=$(pd_move_id "$2")
   before=$(ps_owner_marker_count "$marker")
   pd_prepare_move "$service" "$move"
   pd_move "$service" "$move" "$4"
@@ -81,7 +86,8 @@ SH
 }
 
 pd_timeout() {
-  local service=$1 move=$2 wait=$3 before=0
+  local service=$1 move wait=$3 before=0
+  move=$(pd_move_id "$2")
   if [[ $service == ptick ]]; then
     printf '#!/bin/sh\nexit 0\n' >"$PS_CHECKOUT/proof-services/tick.sh"
   else
@@ -114,21 +120,27 @@ pd_case_failed_result_rolled_back_old_verified() { pd_timeout ptick c10-14 6; }
 pd_case_alive_no_result_rolled_back_old_verified() { pd_timeout palways c10-15 5; }
 
 pd_case_stale_marker_rejected() {
-  pd_prepare_move ptick c09-22
-  printf '{"service":"ptick","move_id":"c09-22"}\n' >"$PS_PROOF_REC"
-  printf 'c09-22' >"${PS_PROOF_REC%/*}/proof-services-seen-ptick.marker"
-  pd_receipts ptick c09-22
-  pd_move ptick c09-22 5
+  local move
+  move=$(pd_move_id c09-22)
+  pd_prepare_move ptick "$move"
+  printf '{"service":"ptick","move_id":"%s"}\n' "$move" >"$PS_PROOF_REC"
+  printf '%s' "$move" >"${PS_PROOF_REC%/*}/proof-services-seen-ptick.marker"
+  pd_receipts ptick "$move"
+  pd_move ptick "$move" 5
   pd_refused ptick 124 switch-timeout
   ps_wait_owner_marker ptick 1 1 || ps_die 'replacement never ran'
   pd_restored
   # The first line predates the move. Rollback requires a fresh line from old.
-  pd_receipts ptick c09-22 2
+  pd_receipts ptick "$move" 2
   ps_stop_old_job
 }
 
 pd_bad_receipt() {
-  local mode=$1 move=$2 reason=$3 file=$PS_CHECKOUT/proof-services/tick.sh
+  local mode=$1 move reason=$3 file=$PS_CHECKOUT/proof-services/tick.sh
+  move=$(pd_move_id "$2")
+  # A rolled-back move leaves ptick pending; the next case must start from clean fixture state.
+  /bin/rm -f -- "$PS_OWNER_HOME/.local/state/underground/services/ptick.json" ||
+    ps_die 'cannot reset the ptick fixture state' 1
   printf '#!/bin/sh\nset -eu\nmode=%s\n' "$mode" >"$file"
   cat >>"$file" <<'SH'
 base=$HOME/.local/state/underground/services
@@ -167,18 +179,53 @@ end
 res = File.join(base, 'proof-services-resource.marker')
 pidfile = File.join(base, 'proof-services-holder.marker')
 token = "proof-services-holder-#{File.stat(res).ino}"
-fork do
+child = fork do
   Process.setsid
   STDIN.reopen('/dev/null')
   STDOUT.reopen('/dev/null', 'w')
   STDERR.reopen('/dev/null', 'w')
-  exec('/usr/bin/ruby', '-e',
-       'f = File.open(ARGV[0], "r+"); exit 1 unless f.flock(File::LOCK_EX | File::LOCK_NB); File.write(ARGV[1], Process.pid.to_s); sleep 30',
-       res, pidfile, token)
+  code = 'f = File.open(ARGV[0], "r+"); ' +
+         'exit 1 unless f.flock(File::LOCK_EX | File::LOCK_NB); ' +
+         'File.write(ARGV[1], Process.pid.to_s); sleep'
+  exec('/usr/bin/ruby', '-e', code, res, pidfile, token)
+end
+# Exit only after the holder owns the lock; launchd kills this process group when we exit.
+deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+until (File.read(pidfile).strip rescue '') == child.to_s
+  exit 1 if Process.waitpid(child, Process::WNOHANG)
+  exit 1 if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+  sleep 0.05
 end
 exit 0
 RUBY
   chmod 700 "$1"
+}
+
+pd_stop_holder() {
+  local base="$PS_OWNER_HOME/.local/state/underground/services" pidfile pid token cmd res
+  pidfile="$base/proof-services-holder.marker"
+  res=${PS_PROOF_RES:-"$base/proof-services-resource.marker"}
+  if [[ -f $pidfile && ! -L $pidfile ]]; then
+    pid=$(<"$pidfile")
+    if [[ $pid =~ ^[1-9][0-9]+$ ]]; then
+      if [[ -f $res ]]; then
+        token="proof-services-holder-$(stat -f %i "$res")"
+      else
+        token="$base/proof-services-resource.marker"
+      fi
+      cmd=$(/bin/ps -ww -p "$pid" -o command= 2>/dev/null) || cmd=''
+      if [[ $cmd == *"$token"* ]]; then
+        kill -TERM "$pid" 2>/dev/null || true
+        ps_wait_pid_gone "$pid" 5 || return 1
+      fi
+    fi
+  fi
+  if [[ -f $res && ! -L $res ]]; then
+    "$PS_RUBY" -rtimeout -e '
+      File.open(ARGV.fetch(0), "r+") { |f| Timeout.timeout(5) { f.flock(File::LOCK_EX) } }
+    ' "$res" || return 1
+  fi
+  return 0
 }
 
 pd_held() {
@@ -196,8 +243,9 @@ pd_held() {
 }
 
 pd_case_held_resource_blocked_replacement() {
-  local script=$PS_WORK/proof-services-old.marker.rb deadline
-  ps_prepare_handover_proof ptick c10-12
+  local script=$PS_WORK/proof-services-old.marker.rb deadline move
+  move=$(pd_move_id c10-12)
+  ps_prepare_handover_proof ptick "$move"
   pd_write_holder "$script"
   [[ ! -e $PS_OLD_PLIST && ! -L $PS_OLD_PLIST ]] || ps_die 'old plist already exists'
   ps_wait_unloaded owner local.proof-services.old 1 || ps_die 'old job already loaded'
@@ -229,23 +277,28 @@ XML
     sleep 0.1
   done
   PD_OLD_BEFORE=$(ps_owner_marker_count old)
-  pd_move ptick c10-12 10
+  pd_move ptick "$move" 10
   pd_refused ptick 75 switch-resource 'resource still held'
   pd_held
   rm -f -- "$script"
 }
 
 pd_case_uncertain_shutdown_old_not_restarted() {
+  local move
+  move=$(pd_move_id c10-16)
   pd_write_holder "$PS_CHECKOUT/proof-services/tick.sh"
   pd_deliver
-  pd_prepare_move ptick c10-16
-  pd_move ptick c10-16 5
+  pd_prepare_move ptick "$move"
+  pd_move ptick "$move" 5
   pd_refused ptick 1 switch-rollback 'resource is still held after stopping'
   pd_held
 }
 
 pd_case_interrupted_move_rolled_back_verified() {
-  pd_prepare_move pslowtick c10-20
+  local move
+  move=$(pd_move_id c10-20)
+  pd_prepare_move pslowtick "$move"
+  proof_handover_command "$PS_REPO" "$PS_INSTALLED_HOST"
   # Bash background jobs inherit SIGINT ignored. Spawn from foreground Ruby instead.
   PS_SWITCH_RC=0
   "$PS_RUBY" -rjson -e '
@@ -253,7 +306,7 @@ pd_case_interrupted_move_rolled_back_verified() {
     now = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
     deadline = now.call + 20
     loop do
-      pid = Process.spawn(*command, out: output)
+      pid = Process.spawn(*command, out: output, err: File.join(File.dirname(output), "switch.err"))
       begin
         until File.size?(output)
           if File.file?(plist) && JSON.parse(File.read(applied)).fetch("jobs").key?("pslowtick") &&
@@ -273,13 +326,16 @@ pd_case_interrupted_move_rolled_back_verified() {
       sleep 0.2
     end
   ' "$PS_WORK/switch.json" "$(ps_owner_plist pslowtick)" "$PS_FOLDER/owner/services.applied.json" "user/$PS_OWNER_UID/underground.svc.pslowtick" \
-    "$PS_FOLDER/bin/ug-switch" --config "$PS_INSTALLED_HOST" --json --wait 30 \
+    "${PROOF_HANDOVER[@]}" --wait 30 \
     --old "user/$PS_OWNER_UID/local.proof-services.old" --old-plist "$PS_OLD_PLIST" --resource "$PS_PROOF_RES" \
-    --receipt "$PS_PROOF_REC" --move-id c10-20 on pslowtick || PS_SWITCH_RC=$?
+    --receipt "$PS_PROOF_REC" --move-id "$move" on pslowtick || PS_SWITCH_RC=$?
   PS_SWITCH_OUT=$(<"$PS_WORK/switch.json")
+  PS_SWITCH_ERR=$(<"$PS_WORK/switch.err")
+  PS_DIAG_KIND=switch
+  PS_DIAG_RC=$PS_SWITCH_RC
   pd_refused pslowtick 1 switch-interrupted
   ps_expect_contains 'rolled back' "$(ps_json_scalar "$PS_WORK/switch.json" do)" 'interrupt action'
   pd_restored
-  pd_receipts pslowtick c10-20
+  pd_receipts pslowtick "$move"
   ps_stop_old_job
 }

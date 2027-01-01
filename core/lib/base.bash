@@ -1,10 +1,23 @@
 # shellcheck shell=bash
 ug_exit_file=$(cd "${BASH_SOURCE[0]%/*}" && pwd)/exit-codes
-while IFS='|' read -r _n _c _w _t; do printf -v "ug_exit_$_n" %s "$_c"; printf -v "ug_what_$_n" %s "$_w"; printf -v "ug_todo_$_n" %s "$_t"; done <"$ug_exit_file"
-unset _n _c _w _t
+while IFS='|' read -r _n _c _w _t; do
+  printf -v "ug_exit_$_n" %s "$_c"
+  printf -v "ug_name_$_c" %s "$_n"
+  printf -v "ug_what_$_n" %s "$_w"
+  printf -v "ug_todo_$_n" %s "$_t"
+done <"$ug_exit_file"
+ug_error() {
+  local name=settings what todo key=ug_name_$2
+  [[ $2 =~ ^[0-9]+$ ]] || key=ug_name_settings
+  name=${!key:-settings}
+  what=ug_what_$name
+  todo=ug_todo_$name
+  printf '%s: %s: %s; %s\n' "$1" "${!what}" "$3" "${4:-${!todo}}" >&2
+}
 ug_stop() {
-  local p=$1 n=$2 d=$3 w=ug_what_$2 t=ug_todo_$2 c=ug_exit_$2
-  printf '%s: %s: %s; %s\n' "$p" "${!w}" "$d" "${!t}" >&2; exit "${!c}"
+  local code=ug_exit_$2
+  ug_error "$1" "${!code}" "$3"
+  exit "${!code}"
 }
 ug_codes() { cat "$ug_exit_file"; }
 ug_os=$(uname -s 2>/dev/null || printf unknown)
@@ -20,17 +33,16 @@ ug_hash_file() {
   if command -v shasum >/dev/null 2>&1; then s=$(shasum -a 256 -- "$1") || return 1; else s=$(sha256sum -- "$1") || return 1; fi
   printf '%s\n' "${s%% *}"
 }
+ug_stat() {
+  if [[ $ug_os == Darwin ]]; then stat -f "$1" -- "$3" 2>/dev/null; else stat -c "$2" -- "$3" 2>/dev/null; fi
+}
 ug_mode_of() {
   local m
-  if [[ $ug_os == Darwin ]]; then m=$(stat -f '%p' -- "$1" 2>/dev/null) || return 1; else m=$(stat -c '%a' -- "$1" 2>/dev/null) || return 1; fi
+  m=$(ug_stat '%p' '%a' "$1") || return 1
   printf '%o\n' "$((8#$m & 07777))"
 }
-ug_owner_of() {
-  if [[ $ug_os == Darwin ]]; then stat -f '%Su:%Sg' -- "$1" 2>/dev/null; else stat -c '%U:%G' -- "$1" 2>/dev/null; fi
-}
-ug_size_of() {
-  if [[ $ug_os == Darwin ]]; then stat -f '%z' -- "$1" 2>/dev/null; else stat -c '%s' -- "$1" 2>/dev/null; fi
-}
+ug_owner_of() { ug_stat '%Su:%Sg' '%U:%G' "$1"; }
+ug_size_of() { ug_stat '%z' '%s' "$1"; }
 ug_canon() {
   local p=$1 rest='' link dir
   [[ -n $p ]] || return 1
@@ -43,11 +55,11 @@ ug_canon() {
 }
 ug_paths_conflict() {
   local a b; a=$(ug_canon "$1") || a=$1; b=$(ug_canon "$2") || b=$2; a=${a%/}; b=${b%/}; [[ -n $a ]] || a=/; [[ -n $b ]] || b=/
-  [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]
+  ug_names_conflict "$a" "$b"
 }
 ug_names_conflict() { [[ $1 == "$2" || $1 == "$2"/* || $2 == "$1"/* ]]; }
 ug_is_root_owned_path() {
-  local path=$1 meta mode owner stop=''
+  local path=$1 meta mode owner stop='' acl
   if [[ -n $ug_root_prefix ]]; then
     stop=$(ug_canon "$ug_root_prefix") || return 1
     path=$(ug_canon "$path") || return 1
@@ -56,6 +68,10 @@ ug_is_root_owned_path() {
     meta=$(ug_owner_of "$path") || return 1; owner=${meta%%:*}; mode=$(ug_mode_of "$path") || return 1
     [[ $owner == "$ug_trusted_owner" ]] || return 1
     (( (8#$mode & 022) == 0 )) || return 1
+    if [[ $ug_os == Darwin ]]; then
+      acl=$(/bin/ls -lde "$path" 2>/dev/null) || return 1
+      [[ -n $acl && $acl != *' allow '* ]] || return 1
+    fi
     [[ $path == / || ( -n $stop && $path == "${stop%/}" ) ]] && return 0
     path=${path%/*}; [[ -n $path ]] || path=/
   done
@@ -66,9 +82,17 @@ ug_rm_exact() {
 }
 ug_put_file() {
   local dir=${1%/*} tmp
-  [[ ! -L $1 ]] || return 1; tmp=$(mktemp "$dir/.ug.XXXXXX") || return 1
-  if printf '%s' "$4" >"$tmp" && chmod "$2" "$tmp" && chown "$3" "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
-  rm -f -- "$tmp"; return 1
+  [[ -d $dir && ! -L $dir && ! -L $1 && ! -d $1 ]] || return 1
+  tmp=$(mktemp "$dir/.${6:-ug}.XXXXXX") || return 1
+  if {
+    if [[ ${5:-} == file ]]; then cp -- "$4" "$tmp"; else printf '%s' "$4" >"$tmp"; fi
+  } && chmod "$2" "$tmp" && chown "$3" "$tmp" && mv -f -- "$tmp" "$1"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+ug_copy_file() {
+  [[ -f $1 && ! -L $1 ]] || return 1
+  ug_put_file "$2" "$3" "$4" "$1" file "${5:-ug}"
 }
 ug_sock_ok() { local s=$1 p meta po pm; [[ $s == /* && -S $s && ! -L $s && $s != *[[:space:]]* && $s != *=* && $s != *[[:cntrl:]]* ]] || return 1; [[ $(ug_owner_of "$s") == "$cfg_owner":* ]] || return 1; p=${s%/*}; [[ -n $p ]] || p=/; meta=$(ug_owner_of "$p") || return 1; po=${meta%%:*}; pm=$(ug_mode_of "$p") || return 1; [[ $po == "$cfg_owner" || $po == root ]] || return 1; (( (8#$pm & 022) == 0 || (8#$pm & 01000) != 0 )); }
 ug_has_tty() { [[ -t 0 || -t 1 || -t 2 ]]; }
@@ -78,7 +102,6 @@ ug_stage_ps() {
 ug_stage_domain() {
   /bin/launchctl print "user/$1"
 }
-
 ug_stage_service_pids() {
   local uid=$1 rows=$2 domain entries pid label job
   domain=$(ug_stage_domain "$uid" 2>&1) || {
@@ -96,7 +119,6 @@ ug_stage_service_pids() {
   while read -r pid label; do
     [[ -n $pid && $'\n'$rows == *$'\n1 '"$pid "* ]] || continue
     job=$(ug_stage_domain "$uid/$label") || return 1
-    # A user can choose an Apple-looking label but not install a system plist.
     /usr/bin/awk -v pid="$pid" '
       /^\tpath = \/System\/Library\/LaunchAgents\/[a-zA-Z0-9_.-]+[.]plist$/ { system_plist = 1 }
       /^\tpid = / && $3 == pid { same_pid = 1 }
@@ -104,8 +126,6 @@ ug_stage_service_pids() {
     ' <<<"$job" || return 1
   done <<<"$entries"
 }
-
-# A detached tool can also have parent 1. Only launchd can identify its own jobs.
 ug_stage_leftovers() {
   local uid=$1 rows services=''
   [[ $uid =~ ^[1-9][0-9]*$ ]] || return 1

@@ -1,0 +1,4 @@
+id	input	expected_exit	expected_text	expected_effect
+C13.41	harness=omp;env=OMP_BIN;command=omp;version=19.8.12;config=.omp/agent/config.yml;label=OMP;evidence_version=19.8.12;trigger=installed OMP 19.8.12 with an owner-repository native config on a separate installed account	0	-	omp_separate_native_journey_and_wall
+C13.42	harness=opencode;env=OPENCODE_BIN;command=opencode;version=2.6.7;config=.config/opencode/config.json;label=OpenCode;evidence_version=2.6.7;trigger=installed OpenCode 2.6.7 with an owner-repository native config and rules on a separate installed account	0	-	opencode_separate_native_journey_and_wall
+C13.43	harness=hermes;env=HERMES_BIN;command=hermes;version=-;config=.hermes/config.yaml;label=Hermes;evidence_version=-;trigger=installed Hermes with an owner-repository native config and rules on a separate installed account	0	-	hermes_separate_native_journey_and_wall

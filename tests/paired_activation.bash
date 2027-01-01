@@ -133,3 +133,30 @@ proof_exit() {
 
 t_49_41() { proof_exit 'echo PASS partial' 1; }
 t_49_42() { proof_exit 'echo PASS; exit 77' 77; }
+
+t_49_46() {
+  ug_mktemp_dir
+  local work=$UG_TMPDIR/work rc=0 out
+  mkdir "$work" || fail 'cannot create proof work folder'
+  out=$(
+    set -o pipefail
+    source "$UG_REPO_ROOT/tests/proof-lib/result.bash" || exit 90
+    work=$work
+    proof_step run PASS /bin/bash -c 'printf "starting\nFAIL: actual cause\nlast line\n"; exit 3' 2>&1
+  ) || rc=$?
+  assert_eq 3 "$rc" 'proof_step keeps the command exit code'
+  assert_contains 'FAIL run (exit 3): FAIL: actual cause; stopped. Private results:' "$out" \
+    'proof_step reports the first failure message'
+  [[ -f $work/run.log ]] || fail 'proof_step kept no full log'
+  assert_contains 'last line' "$(<"$work/run.log")" 'proof_step keeps the full log'
+  rc=0
+  out=$(
+    set -o pipefail
+    source "$UG_REPO_ROOT/tests/proof-lib/result.bash" || exit 90
+    work=$work
+    proof_step run PASS /bin/bash -c 'echo PASS partial' 2>&1
+  ) || rc=$?
+  assert_eq 1 "$rc" 'a missing expected PASS line fails'
+  assert_contains 'FAIL run (exit 1): expected [PASS], last line [PASS partial]; stopped.' "$out" \
+    'proof_step reports expected and actual last line'
+}

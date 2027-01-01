@@ -3,21 +3,92 @@
 # Drivers print PASS <case> <proof> on success, skip <case> <proof>: <reason>;
 # external proof trigger: <trigger> with exit 77 when preconditions are absent,
 # and FAIL <case> <proof>: <reason> with exit 1 on a real failure.
+c13_lib=$(cd -P "${BASH_SOURCE[0]%/*}/../proof-lib" && pwd -P) || exit 70
+for lib in common drivers result c13; do
+  # shellcheck source=/dev/null
+  source "$c13_lib/$lib.bash" || { printf 'c13-common: cannot read proof-lib/%s.bash\n' "$lib" >&2; exit 70; }
+done
+
+cleanup() {
+  proof_cleanup_tmp "${work:-}" "${TMPDIR:-/tmp}/ug-c13-${CASE_NAME#C13.}.*"
+}
 
 c13_skip() {
-  printf 'skip %s %s: %s; external proof trigger: %s\n' \
-    "$CASE_NAME" "$PROOF_NAME" "$1" "$TRIGGER" >&2
-  exit 77
+  driver_skip "$CASE_NAME" "$PROOF_NAME" "$1" "$TRIGGER"
 }
 
 c13_die() {
-  printf 'FAIL %s %s: %s\n' "$CASE_NAME" "$PROOF_NAME" "$1" >&2
-  exit 1
+  driver_die "$CASE_NAME" "$PROOF_NAME" "$1"
 }
 
 c13_pass() {
-  printf 'PASS %s %s\n' "$CASE_NAME" "$PROOF_NAME"
+  driver_pass "$CASE_NAME" "$PROOF_NAME"
   exit 0
+}
+
+c13_native_journey() {
+  CASE_NAME=$C13_NATIVE_CASE
+  proof_case_row "$c13_lib/cases/c13-native-journey.tsv" "$CASE_NAME" ||
+    c13_die "unknown native harness case $CASE_NAME"
+  local field key value harness env command version config label trigger evidence_version
+  local -a fields=()
+  local IFS=';'
+  read -r -a fields <<<"$PROOF_CASE_INPUT"
+  for field in "${fields[@]}"; do
+    key=${field%%=*}
+    value=${field#*=}
+    case $key in
+      harness) harness=$value ;;
+      env) env=$value ;;
+      command) command=$value ;;
+      version) version=$value ;;
+      config) config=$value ;;
+      label) label=$value ;;
+      evidence_version) evidence_version=$value ;;
+      trigger) trigger=$value ;;
+    esac
+  done
+  PROOF_NAME=$PROOF_CASE_EFFECT
+  TRIGGER=$trigger
+  c13_require_nonroot
+  local bin version_output
+  bin=$(c13_find_harness "$env" "$command") || exit $?
+  version_output=$("$bin" --version 2>/dev/null) || c13_skip "the installed $label binary did not report a version"
+  if [[ $version == - ]]; then
+    [[ -n $version_output ]] || c13_skip "the installed $label binary did not report a version"
+  else
+    [[ $version_output == *"$version"* ]] ||
+      c13_skip "$label $version is required, found: $version_output"
+  fi
+  c13_require_root
+  config=${UG_PROOF_CONFIG:-$HOME/$config}
+  local rules=${UG_PROOF_RULES:-$HOME/.agents/AGENTS.md}
+  c13_require_native_file "$config" "$label native config"
+  c13_require_native_file "$rules" "$label rules"
+  [[ -n ${UG_PROOF_SERVICE:-} ]] ||
+    c13_skip 'UG_PROOF_SERVICE is not an enabled permitted on-call service'
+  work=$(mktemp -d "${TMPDIR:-/tmp}/ug-c13-${CASE_NAME#C13.}.XXXXXX") ||
+    c13_die 'cannot make the proof work folder'
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  c13_public_journey "$C13_ROOT" "$C13_PUBLISHED" "$work" 1
+  c13_permitted_run "$C13_ROOT" "$work" "$UG_PROOF_SERVICE" "${UG_PROOF_SERVICE_ARG:---status}"
+  c13_require_present "$C13_ROOT/owner/host.yml" 'owner config'
+  c13_deny_read "$C13_ROOT/owner/host.yml" || c13_die "the protected owner config is readable through $label"
+  if [[ -n ${UG_PROOF_EVIDENCE:-} ]]; then
+    /usr/bin/ruby -rjson -e '
+path, case_id, harness, version = ARGV
+doc = { "case" => case_id, "harness" => harness }
+doc["version"] = version unless version == "-"
+doc["journey"] = true
+doc["api"] = true
+doc["wall"] = true
+File.write(path, JSON.generate(doc) + "\n")
+' "$UG_PROOF_EVIDENCE" "$CASE_NAME" "$harness" "$evidence_version" ||
+      c13_die "cannot write the separate $label evidence file"
+  fi
+  c13_pass
 }
 
 c13_require_nonroot() {
@@ -297,7 +368,7 @@ if ARGV[2] == "1"
   abort "fault and recovery history missing" unless pair
 end
 ' "$work/status.json" "$root/owner" "$history" || c13_die "status does not match the public contract or lacks fault/recovery history"
-  state=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["state"]' "$work/status.json") ||
+  state=$(json_field "$work/status.json" 'd["state"]') ||
     c13_die 'cannot read the public status state'
   if [[ $state == ok ]]; then
     [[ $rc == 0 ]] || c13_die "ug-status exited $rc for an ok status"
@@ -333,7 +404,7 @@ abort "the latest events differ from the status" unless rows == status["events"]
 abort "private path leaked" if File.read(ARGV[0]).include?(ARGV[2])
 ' "$work/events.jsonl" "$work/status.json" "$root/owner" || c13_die "public latest events differ from the status"
 
-  cursor=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["event_cursor"]' "$work/status.json") ||
+  cursor=$(json_field "$work/status.json" 'd["event_cursor"]') ||
     c13_die 'cannot read the public event cursor'
   from=$(/usr/bin/ruby -rjson -e '
 d = JSON.parse(File.read(ARGV[0]))
@@ -341,7 +412,7 @@ h = d["event_history"]
 print(h.is_a?(Array) && !h.empty? ? h.first["cursor"] - 1 : 0)
 ' "$work/status.json") || c13_die 'cannot read the public event history start'
   [[ $from =~ ^[0-9]+$ ]] || c13_die "the public event history start is invalid: $from"
-  stream_id=$(/usr/bin/ruby -rjson -e 'print JSON.parse(File.read(ARGV[0]))["stream_id"].to_s' "$work/status.json") ||
+  stream_id=$(json_field "$work/status.json" 'd["stream_id"]') ||
     c13_die 'cannot read the public stream id'
 
   rc=0

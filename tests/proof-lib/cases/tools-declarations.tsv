@@ -1,0 +1,4 @@
+id	change	expected_exit	expected_id	expected_text	expected_effect
+bad-checksum	bad-checksum;2.103.4;wrong checksum;Wrong checksum for gh 2.103.4: current gh $GH_SECOND stays, one alert, recovery;wrong checksum for gh 2.103.4	77	tool-failed:gh	sha256 mismatch	verify/sha256-mismatch
+bad-start	bad-start;2.103.5;bad start;Tool that does not start (real gh archive, failing test): current gh $GH_SECOND stays, one alert, recovery;gh start test fails	1	tool-failed:gh	start test	start/start-test-failed
+missing-release	missing-release;2.103.6;missing release;Missing release asset: current gh $GH_SECOND stays, one alert, recovery;missing gh release asset	1	tool-failed:gh	404	download/download-not-found
