@@ -1551,14 +1551,15 @@ pr_run_daemon_staging() {
 # The proof root belongs to root; read its current link as root, as the daemon does.
 pr_current_is_old() {
   local root=$1 tool=$2 message=$3 got='' rc=0
-  got=$(pr_sudo /usr/bin/readlink "$root/tools/$tool/current" 2>&1) || rc=$?
+  # stat is on the privileged allow-list; -f %Y prints the link target on macOS.
+  got=$(pr_sudo /usr/bin/stat -f '%Y' -- "$root/tools/$tool/current" 2>&1) || rc=$?
   (( rc == 0 )) && [[ $got == "$OMP_OLD" ]] && return 0
   printf '%s\n' "$message" >&2
   printf 'info: current link as root: exit %s, value [%s], expected [%s]\n' "$rc" "$got" "$OMP_OLD" >&2
   printf 'info: current link as %s: [%s]\n' "$(/usr/bin/id -un)" \
     "$(/usr/bin/readlink "$root/tools/$tool/current" 2>&1)" >&2
-  printf 'info: %s\n' "$(pr_sudo /bin/ls -ld "$root/tools" "$root/tools/$tool" 2>&1)" >&2
-  printf 'info: %s\n' "$(pr_sudo /bin/ls -la "$root/tools/$tool" 2>&1)" >&2
+  printf 'info: %s\n' "$(pr_sudo /usr/bin/stat -f '%Sp %Su:%Sg %N' -- "$root" "$root/tools" \
+    "$root/tools/$tool" "$root/tools/$tool/current" "$root/tools/$tool/$OMP_OLD" 2>&1)" >&2
   return 1
 }
 
