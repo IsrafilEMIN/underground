@@ -5858,3 +5858,7 @@
 @ 47.98 core/bin/ug-recover
 -    /usr/bin/stat -f '%u %Mp%Lp' -- "$1" 2>/dev/null
 +    /usr/bin/stat -f '%u %Lp' -- "$1" 2>/dev/null
+
+@ 60.48 core/lib/tools.rb
+-        next false if installer_switch_link?(tool_dir, entry, st)
++        next false if false

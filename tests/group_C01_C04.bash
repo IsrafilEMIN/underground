@@ -2992,3 +2992,18 @@ program=$SV_ROOT/tools/alpha/1.0/bin/alpha" "$(<"$SV_T/run.out")" 'the runner us
   g60_c04c_unchanged
 }
 
+t_60_48() {
+  g60_c04c_marker
+  local tool=$SV_ROOT/tools/alpha
+  # The installer's switch link sits beside current until its rename; a reader in that window must not refuse.
+  ln -s 1.0 "$tool/.current.4242" || fail 'cannot add the installer switch link'
+  g60_c04c_restored
+  rm "$SV_CONF_CACHE/ran" && rm "$tool/.current.4242" || fail 'cannot reset the switch link case'
+  ln -s ../outside "$tool/.current.4242" || fail 'cannot add a switch link to a non-version target'
+  g60_c04c_refused 'mixed layout'
+  rm "$tool/.current.4242" && ln -s 1.0 "$tool/.current.next" || fail 'cannot add a link with a non-numeric suffix'
+  g60_c04c_refused 'mixed layout'
+  rm "$tool/.current.next" || fail 'cannot remove the non-numeric link'
+  g60_c04c_restored
+}
+

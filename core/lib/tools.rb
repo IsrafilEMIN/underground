@@ -222,6 +222,15 @@ module UG
       st.file? && !st.symlink? && st.nlink == 1 && Files.protected_entry?(st) && (st.mode & 0o311).zero?
     end
 
+    # ug-install-tool makes this link beside current and renames it over current; a reader can see both.
+    def self.installer_switch_link?(tool_dir, entry, st)
+      return false unless st.symlink? && entry.match?(/\A\.current\.\d+\z/)
+      return false unless st.uid.zero? || st.uid == Process.euid
+      valid_version?(File.readlink(File.join(tool_dir, entry)))
+    rescue SystemCallError
+      false
+    end
+
     def self.check_mixed_layout!(tool_dir, name, id = 'tools-unsafe')
       entries = Dir.children(tool_dir).sort
       flat = entries.any? do |entry|
@@ -229,6 +238,7 @@ module UG
         st = release_lstat(File.join(tool_dir, entry), id)
         next false unless st
         next false if protected_release_metadata?(entry, st)
+        next false if installer_switch_link?(tool_dir, entry, st)
         st.file? || st.symlink? || %w[bin lib share].include?(entry)
       end
       if entries.include?('current') && flat
