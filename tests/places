@@ -86,4 +86,5 @@ mac|live refusal checks keep the base order|40.54
 mac|recovery CLI option parsing and metadata key order regressions|47.93 47.94 47.95
 mac|proof step failure reason and service cleanup failure paths|49.46 50.104 50.105
 mac|snapshot owner refusal keeps the live data before revert|47.96
+mac|core places value substitution and refusals|73.1 73.2 73.3 73.4
 mac|failed trial session marker mapping check|47.97

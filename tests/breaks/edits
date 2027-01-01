@@ -5862,3 +5862,35 @@
 @ 60.48 core/lib/tools.rb
 -        next false if installer_switch_link?(tool_dir, entry, st)
 +        next false if false
+
+@ 73.1 core/lib/places.rb
+-      Files.write(path, rendered, st.mode & 0o777)
++      Files.write(path, raw, st.mode & 0o777)
+
+@ 73.2 core/lib/places.rb
+-        unless values.key?(name)
+-          settings_error!("places.yml: unknown placeholder #{placeholder[0, 80]} in #{safe_field(rel)}",
+-                          'declare it in the values file or remove it')
+-        end
+-        values[name]
++        values.fetch(name, '')
+
+@ 73.3 core/lib/places.rb
+-        unless name.is_a?(String) && TOKEN_RE.match?(name)
++        unless name.is_a?(String)
+
+@ 73.3 core/lib/places.rb
+-        unless safe
++        if false
+
+@ 73.4 core/lib/places.rb
+-        if item.key?('values') && kind != :path
++        if false
+
+@ 73.4 core/lib/places.rb
+-          if entry[:values_rel] != first[:values_rel]
++          if false
+
+@ 73.4 core/lib/places.rb
+-        settings_error!("places.yml: values file #{safe_field(rel)} #{text}")
++        doc = {}
