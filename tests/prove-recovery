@@ -1544,11 +1544,22 @@ pr_run_daemon_staging() {
     return 1
   }
   pr_assert_daemon_staged "$PR_ROOT/tools/result.json" "$PR_TOOL" "$OMP_OLD" "$OMP_NEW" "$PR_COMMIT" || return 1
-  [[ $(readlink "$PR_ROOT/tools/$PR_TOOL/current") == "$OMP_OLD" ]] || {
-    printf 'daemon staging changed the current release\n' >&2
-    return 1
-  }
+  pr_current_is_old "$PR_ROOT" "$PR_TOOL" 'daemon staging changed the current release' || return 1
   return 0
+}
+
+# The proof root belongs to root; read its current link as root, as the daemon does.
+pr_current_is_old() {
+  local root=$1 tool=$2 message=$3 got='' rc=0
+  got=$(pr_sudo /usr/bin/readlink "$root/tools/$tool/current" 2>&1) || rc=$?
+  (( rc == 0 )) && [[ $got == "$OMP_OLD" ]] && return 0
+  printf '%s\n' "$message" >&2
+  printf 'info: current link as root: exit %s, value [%s], expected [%s]\n' "$rc" "$got" "$OMP_OLD" >&2
+  printf 'info: current link as %s: [%s]\n' "$(/usr/bin/id -un)" \
+    "$(/usr/bin/readlink "$root/tools/$tool/current" 2>&1)" >&2
+  printf 'info: %s\n' "$(pr_sudo /bin/ls -ld "$root/tools" "$root/tools/$tool" 2>&1)" >&2
+  printf 'info: %s\n' "$(pr_sudo /bin/ls -la "$root/tools/$tool" 2>&1)" >&2
+  return 1
 }
 
 pr_json_value() {
@@ -1607,10 +1618,7 @@ pr_run_recovery() {
   t_revert=$((t4 - t3))
   printf 'ug-recover revert: %s\n' "$out"
   pr_assert_metadata "$root/recovery.json" "$tool" "$OMP_OLD" "$OMP_NEW" reverted "" || return 1
-  [[ $(readlink "$root/tools/$tool/current") == "$OMP_OLD" ]] || {
-    printf 'revert did not restore the previous current release\n' >&2
-    return 1
-  }
+  pr_current_is_old "$root" "$tool" 'revert did not restore the previous current release' || return 1
 
   out=$(pr_recover_action verify) || return 1
   [[ $(pr_json_value "$out" 'd["version"]') == "$OMP_OLD" ]] || {
