@@ -434,6 +434,7 @@ driver = <<~'DRIVER'
   NEW_BINARY = File.join(ROOT, 'tools', TOOL, NEW, 'omp')
   PRIOR_PREFIX = '__PRIOR_PREFIX__'
   APPEND_MARKER = '__APPEND_MARKER__'
+  SESSION_MAP = 'prior-sessions.json'
   SESSIONS_REL = '__SESSIONS_REL__'
 
   def fail_driver(message)
@@ -522,6 +523,7 @@ driver = <<~'DRIVER'
   end
 
   def close_rpc(stdin, stdout, stderr, wait, secs = 10)
+    prior_error = !$!.nil?
     begin
       stdin.close unless stdin.closed?
     rescue StandardError
@@ -541,9 +543,12 @@ driver = <<~'DRIVER'
         nil
       end
     end
+    status = nil
+    timed_out = false
     begin
-      Timeout.timeout(secs) { wait.value }
+      Timeout.timeout(secs) { status = wait.value }
     rescue Timeout::Error
+      timed_out = true
       begin
         Process.kill('TERM', wait.pid)
       rescue StandardError
@@ -556,12 +561,12 @@ driver = <<~'DRIVER'
         nil
       end
       begin
-        wait.value
+        status = wait.value
       rescue StandardError
-        nil
+        status = nil
       end
     rescue StandardError
-      nil
+      status = nil
     end
     out_reader.join(2)
     err_reader.join(2)
@@ -575,6 +580,15 @@ driver = <<~'DRIVER'
     rescue StandardError
       nil
     end
+    return if prior_error
+    fail_driver("omp did not exit within #{secs}s after its input closed") if timed_out
+    if status.nil?
+      fail_driver('omp exit status is unknown after its input closed')
+    elsif status.signaled?
+      fail_driver("omp was terminated by signal #{status.termsig} after its input closed")
+    elsif !status.success?
+      fail_driver("omp exited with status #{status.exitstatus} after its input closed")
+    end
   rescue IOError
     nil
   end
@@ -586,10 +600,9 @@ driver = <<~'DRIVER'
     messages
   end
 
-  def prior_present?(messages)
+  def prior_present?(messages, marker)
     messages.any? do |message|
-      message.is_a?(Hash) && message['role'] == 'user' &&
-        message['content'].is_a?(String) && message['content'].start_with?(PRIOR_PREFIX)
+      message.is_a?(Hash) && message['role'] == 'user' && message['content'] == marker
     end
   end
 
@@ -613,6 +626,51 @@ driver = <<~'DRIVER'
     id
   end
 
+  def prior_markers(sessions)
+    path = File.join(sessions, SESSION_MAP)
+    st = begin
+      File.lstat(path)
+    rescue SystemCallError
+      fail_driver("synthetic prior session map is missing: #{path}")
+    end
+    fail_driver('synthetic prior session map is not a plain file') unless st.file? && !st.symlink?
+    doc = begin
+      JSON.parse(File.binread(path))
+    rescue JSON::ParserError
+      fail_driver('synthetic prior session map is not valid JSON')
+    end
+    rows = doc.is_a?(Hash) && doc['format'] == 1 ? doc['sessions'] : nil
+    fail_driver('synthetic prior session map is malformed') unless rows.is_a?(Array) && rows.length == 2
+    map = {}
+    labels = []
+    rows.each do |row|
+      label = row.is_a?(Hash) ? row['label'] : nil
+      id = row.is_a?(Hash) ? row['id'] : nil
+      marker = row.is_a?(Hash) ? row['marker'] : nil
+      unless %w[one two].include?(label) && id.is_a?(String) && marker.is_a?(String) &&
+             marker == "#{PRIOR_PREFIX}#{label}"
+        fail_driver('synthetic prior session map is malformed')
+      end
+      labels << label
+      map[id] = marker
+    end
+    unless labels.sort == %w[one two] && map.length == 2
+      fail_driver('synthetic prior session map is malformed')
+    end
+    map
+  end
+
+  def check_session_map(map, files)
+    ids = files.map { |file| session_id_for(file) }
+    fail_driver('synthetic prior session map does not match the session files') unless ids.sort == map.keys.sort
+  end
+
+  def prior_marker_for(map, id)
+    marker = map[id]
+    fail_driver("no synthetic prior marker is recorded for session #{id}") unless marker.is_a?(String)
+    marker
+  end
+
   def trial
     fail_driver('trial must run as the installed account') unless Etc.getpwuid(Process.uid).name == ACCOUNT
     home = ENV.fetch('UG_TRIAL_HOME')
@@ -631,6 +689,8 @@ driver = <<~'DRIVER'
     sessions = File.join(ENV.fetch('UG_TRIAL_DATA'), SESSIONS_REL)
     files = session_files(sessions)
     fail_driver("expected two synthetic sessions, found #{files.length}") unless files.length == 2
+    map = prior_markers(sessions)
+    check_session_map(map, files)
     here = File.dirname(File.expand_path(__FILE__))
     extension = File.join(here, 'append-turn.mjs')
     env = {
@@ -642,6 +702,7 @@ driver = <<~'DRIVER'
     total_start = now_ms
     files.each do |file|
       id = session_id_for(file)
+      marker = prior_marker_for(map, id)
       stamp = File.join(home, '.omp', "append-#{id}.stamp")
       FileUtils.rm_f(stamp)
       t0 = now_ms
@@ -656,7 +717,7 @@ driver = <<~'DRIVER'
         end
         response = request(stdout, stdin, 'after-append', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after append') unless prior_present?(messages)
+        fail_driver('prior history missing after append') unless prior_present?(messages, marker)
         fail_driver('appended test turn missing after append') unless appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -671,7 +732,7 @@ driver = <<~'DRIVER'
         wait_ready(stdout)
         response = request(stdout, stdin, 'after-restart', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after restart') unless prior_present?(messages)
+        fail_driver('prior history missing after restart') unless prior_present?(messages, marker)
         fail_driver('appended test turn missing after restart') unless appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -701,6 +762,8 @@ driver = <<~'DRIVER'
     write_omp_config(home)
     files = session_files(sessions)
     fail_driver("expected two synthetic sessions after rollback, found #{files.length}") unless files.length == 2
+    map = prior_markers(sessions)
+    check_session_map(map, files)
     env = {
       'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin',
       'HOME' => home,
@@ -709,6 +772,7 @@ driver = <<~'DRIVER'
     results = []
     files.each do |file|
       id = session_id_for(file)
+      marker = prior_marker_for(map, id)
       t0 = now_ms
       args = ['--mode', 'rpc', '--offline', '--no-extensions', '--no-skills', '--no-rules',
               '--no-context-files', '--session-dir', sessions, '--session-id', id]
@@ -717,7 +781,7 @@ driver = <<~'DRIVER'
         wait_ready(stdout)
         response = request(stdout, stdin, 'after-rollback', { 'type' => 'get_messages' })
         messages = messages_from(response)
-        fail_driver('prior history missing after rollback') unless prior_present?(messages)
+        fail_driver('prior history missing after rollback') unless prior_present?(messages, marker)
         fail_driver('rejected trial turn is visible after rollback') if appended_present?(messages)
       ensure
         close_rpc(stdin, stdout, stderr, wait)
@@ -969,9 +1033,44 @@ end
 files = Dir.glob(File.join(dir, '**', '*.jsonl')).sort
 bad!('failed trial has no session files') if files.empty?
 bad!("failed trial has #{files.length} session files, expected 2") unless files.length == 2
+map_path = File.join(dir, 'prior-sessions.json')
+st = begin
+  File.lstat(map_path)
+rescue SystemCallError
+  bad!('failed trial session map is missing')
+end
+bad!('failed trial session map is not a plain file') unless st.file? && !st.symlink?
+doc = begin
+  JSON.parse(File.binread(map_path))
+rescue JSON::ParserError
+  bad!('failed trial session map is not valid JSON')
+end
+rows = doc.is_a?(Hash) && doc['format'] == 1 ? doc['sessions'] : nil
+bad!('failed trial session map is malformed') unless rows.is_a?(Array) && rows.length == 2
+markers = {}
+labels = []
+rows.each do |row|
+  label = row.is_a?(Hash) ? row['label'] : nil
+  id = row.is_a?(Hash) ? row['id'] : nil
+  marker_value = row.is_a?(Hash) ? row['marker'] : nil
+  unless %w[one two].include?(label) && id.is_a?(String) && marker_value.is_a?(String) &&
+         marker_value == "#{prefix}#{label}"
+    bad!('failed trial session map is malformed')
+  end
+  labels << label
+  markers[id] = marker_value
+end
+unless labels.sort == %w[one two] && markers.length == 2
+  bad!('failed trial session map is malformed')
+end
+ids = files.map { |path| File.basename(path, '.jsonl').split('_').last }.sort
+bad!('failed trial session map does not match the session files') unless markers.keys.sort == ids
 files.each do |path|
+  id = File.basename(path, '.jsonl').split('_').last
+  expected = markers.fetch(id)
   raw = File.binread(path)
   bad!("failed trial session #{File.basename(path)} lacks prior history") unless raw.include?(prefix)
+  bad!("failed trial session #{File.basename(path)} lacks its own prior marker") unless raw.include?(expected)
   bad!("failed trial session #{File.basename(path)} lacks appended turn") unless raw.include?(marker)
 end
 timings_path = File.join(dir, 'trial-timings.json')
@@ -1327,7 +1426,8 @@ pr_create_proof_root() {
 
 pr_seed_sessions() {
   local root=$1 stage=$2
-  local name marker transcript imported dest base import_rc
+  local name marker transcript imported dest base import_rc id
+  local -a map_args=()
   pr_sudo /bin/mkdir -m 700 "$root/seed" || return 1
   pr_sudo /usr/sbin/chown "$account_uid" "$root/seed" || return 1
   local d
@@ -1368,9 +1468,70 @@ pr_seed_sessions() {
     fi
     pr_agent_run "$account_name" /bin/cp -- "$imported" "$dest" || return 1
     pr_agent_run "$account_name" /bin/chmod -- 644 "$dest" || return 1
+    id=${base%.jsonl}
+    id=${id##*_}
+    [[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
+      printf 'imported OMP session %s has no lowercase uuid\n' "$base" >&2
+      return 1
+    }
+    map_args+=("$name" "$id" "$marker")
   done
+  local map_path="$PR_AGENT_DATA/sessions/prior-sessions.json"
+  pr_agent_run "$account_name" /usr/bin/ruby -rjson -e '
+    path, *cells = ARGV
+    rows = cells.each_slice(3).map do |label, id, marker|
+      { "label" => label, "id" => id, "marker" => marker }
+    end
+    labels = rows.map { |row| row["label"] }.sort
+    ids = rows.map { |row| row["id"] }
+    abort "expected two prior sessions" unless rows.length == 2 && labels == %w[one two]
+    abort "duplicate prior session id" unless ids.uniq.length == 2
+    text = JSON.generate("format" => 1, "sessions" => rows) + "\n"
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |io|
+      io.write(text)
+      io.flush
+      io.fsync
+    end
+  ' "$map_path" "${map_args[@]}" || {
+    printf 'cannot record synthetic OMP session markers\n' >&2
+    return 1
+  }
+  pr_agent_run "$account_name" /bin/chmod -- 644 "$map_path" || return 1
   # Both noninteractive resumes need the working directory recorded at import.
   return 0
+}
+
+pr_check_seeded_owner() {
+  local data=$1 uid=$2 gid=$3 bad='' rc=0
+  [[ -n $data && -n $uid && -n $gid ]] || return 1
+  bad=$(pr_agent_run "$account_name" /usr/bin/ruby -e '
+    bad = []
+    todo = [ARGV.fetch(0)]
+    uid = ARGV.fetch(1).to_i
+    gid = ARGV.fetch(2).to_i
+    until todo.empty?
+      path = todo.pop
+      st = File.lstat(path)
+      bad << "#{path} has #{st.uid}:#{st.gid}" if st.uid != uid || st.gid != gid
+      next unless st.directory?
+      Dir.entries(path).each do |name|
+        next if name == "." || name == ".."
+        todo << File.join(path, name)
+      end
+    end
+    puts bad.sort
+  ' "$data" "$uid" "$gid" 2>&1) || rc=$?
+  if (( rc != 0 )); then
+    printf 'cannot inspect seeded agent data under %s: %s\n' \
+      "$data" "$(printf '%s\n' "$bad" | /usr/bin/tail -n 20)" >&2
+    return 1
+  fi
+  if [[ -z $bad ]]; then
+    return 0
+  fi
+  printf 'seeded agent data entries must belong to %s (uid %s, gid %s):\n%s\n' \
+    "$account_name" "$uid" "$gid" "$(printf '%s\n' "$bad" | /usr/bin/head -n 20)" >&2
+  return 77
 }
 
 pr_run_daemon_staging() {
@@ -1665,6 +1826,12 @@ pr_main() {
   pr_prepare_agent_data || pr_die 'cannot prepare the unique agent data folder' 77
   pr_create_proof_root "$PR_STAGE" || pr_die 'cannot create the isolated proof root' 1
   pr_seed_sessions "$PR_ROOT" "$PR_STAGE" || pr_die 'cannot seed synthetic OMP sessions' 1
+  local account_gid
+  account_gid=$(/usr/bin/id -g "$account_name" 2>/dev/null) || \
+    pr_die 'cannot read the agent account primary gid' 77
+  [[ $account_gid =~ ^[0-9]+$ ]] || pr_die 'the agent account has an invalid primary gid' 77
+  pr_check_seeded_owner "$PR_AGENT_DATA" "$account_uid" "$account_gid" || \
+    pr_die 'seeded agent data entries are not owned by the agent account' 77
   pr_ok "isolated root $PR_ROOT and unique data $PR_AGENT_DATA"
 
   pr_step 'Stage 19.8.12 with the installed tools daemon without switching current'

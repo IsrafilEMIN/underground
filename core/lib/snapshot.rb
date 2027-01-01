@@ -381,6 +381,10 @@ module UG
     def copy_tree(source_root, entries, dest_root, rel_paths: nil, reader: :local, writer: :local,
                   file_mode:, dir_mode: nil, max_bytes: MAX_FILE, after_file: nil, account_target: false, error_code: 1)
       ordered = entries.sort_by { |e| [e['path'].split('/').length, e['path']] }
+      ordered.each do |entry|
+        next unless entry['type'] == 'file'
+        check_entry_target!(entry, account_target)
+      end
       reader = :local unless @root_mode
       writer = :local unless @root_mode
       options = { rel_paths: rel_paths, file_mode: file_mode, dir_mode: dir_mode, max_bytes: max_bytes,
