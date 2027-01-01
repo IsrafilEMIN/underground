@@ -28,7 +28,7 @@ ins_src_root=$(cd "$ins_lib_dir/.." && pwd -P)
 ins_reset() {
   ins_name= ins_version= ins_url= ins_sha256= ins_kind=bin ins_program= ins_store= ins_tools=
   ins_stage_user=_ugstage ins_stage_only=0 ins_test_seconds=15 ins_max_files=5000 ins_strip=0
-  ins_max_bytes=$((512 * 1024 * 1024)) ins_unpack_seconds=300 ins_test_args=(--version)
+  ins_max_bytes=$((512 * 1024 * 1024)) ins_unpack_seconds=300 ins_test_args=(--version) ins_identity=version
   ins_has_test_args=0 ins_reason= ins_hook= ins_event=failed ins_uid= ins_stage_uid= ins_tool_dir=
   ins_dest= ins_current_link= ins_manifest= ins_test_file= ins_timeout_bin= ins_stage= ins_verified=
   ins_fail_stage=check ins_fail_error= ins_fail_action= ins_fail_retry=none ins_net_mode=none
@@ -66,7 +66,7 @@ ins_fail() {
 }
 
 ins_usage() {
-  ins_die usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz|zip|bz2] [--strip 0|1] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
+  ins_die usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz|zip|bz2] [--strip 0|1] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--identity version|checksum] [--tools PATH: a program path for tests, refused as root]'
 }
 
 ins_is_root() { [[ $(id -u) -eq 0 ]]; }
@@ -267,6 +267,7 @@ ins_lock_down() {
 ins_test_spec() {
   local word
   printf 'seconds %s\n' "$ins_test_seconds"
+  [[ $ins_identity == version ]] || printf 'identity %s\n' "$ins_identity"
   for word in ${ins_test_args[@]+"${ins_test_args[@]}"}; do
     printf 'arg %s\n' "$word"
   done
@@ -286,9 +287,10 @@ ins_smoke_test() {
   ins_net_ensure
   ins_run_isolated env -i PATH=/usr/bin:/bin "$ins_timeout_bin" -k 5 "$ins_test_seconds" "$1/$ins_program" "${ins_test_args[@]}" </dev/null 2>/dev/null |
     "$ins_timeout_bin" -k 5 "$((ins_test_seconds + 5))" /usr/bin/ruby --disable-gems -rrbconfig -I "$ins_lib_dir" -rtools -e '
-      name, pin = ARGV
-      line = STDIN.binmode.gets(4098).to_s.chomp
+      name, pin, identity = ARGV
+      line = STDIN.binmode.gets(4098).to_s.chomp unless identity == "checksum"
       IO.copy_stream(STDIN, File::NULL)
+      exit 0 if identity == "checksum"
       exit 2 if line.bytesize > 4096 || line.match?(/[^ -~\t]/)
       words = line.split
       if words.first == name && words.size > 1
@@ -299,7 +301,7 @@ ins_smoke_test() {
       end
       exit 2 unless reported && UG::Tools::VERSION_RE.match?(reported)
       exit 3 unless reported == pin
-    ' "$ins_name" "$ins_version" 2>/dev/null
+    ' "$ins_name" "$ins_version" "$ins_identity" 2>/dev/null
   ended=("${PIPESTATUS[@]}")
   rc=${ended[0]}
   ins_clear_stage_user
@@ -408,6 +410,7 @@ ug_install_main() {
       --test-seconds) ins_test_seconds=$2 ;;
       --tools) ins_tools=$2 ;;
       --strip) ins_strip=$2 ;;
+      --identity) ins_identity=$2 ;;
       --test)
         (( ins_has_test_args )) || ins_test_args=()
         ins_has_test_args=1
@@ -427,7 +430,8 @@ ug_install_main() {
   ins_fail_at input invalid-request 'correct tools.yml and push it again' none
   local contract
   contract=$(/usr/bin/ruby --disable-gems -rrbconfig -I "$ins_lib_dir" -rtools -e 'print UG::Tools.install_check(ARGV)' -- \
-    "$ins_name" "$ins_version" "$ins_url" "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program" "$ins_test_seconds" "$ins_has_test_args" "${ins_test_args[@]}" 2>/dev/null) ||
+    "$ins_name" "$ins_version" "$ins_url" "$ins_sha256" "$ins_kind" "$ins_strip" "$ins_program" \
+    "$ins_test_seconds" "$ins_identity" "$ins_has_test_args" "${ins_test_args[@]}" 2>/dev/null) ||
     ins_die crashed 'cannot check the request fields'
   case $contract in
     ok) ;;
@@ -440,6 +444,7 @@ ug_install_main() {
     strip) ins_die settings '--strip must be 0, or 1 for an archive' ;;
     program) ins_die settings "invalid program path $ins_program; use a plain relative path" ;;
     seconds) ins_die settings "--test-seconds must be 1 to 120, not $ins_test_seconds" ;;
+    identity) ins_die settings "unknown identity $ins_identity; use version or checksum" ;;
     test-count) ins_die settings 'the test must be 1 to 20 words' ;;
     test-length) ins_die settings 'each test word must be text of 1 to 200 characters' ;;
     test-control) ins_die settings 'each test word must be text without control characters' ;;

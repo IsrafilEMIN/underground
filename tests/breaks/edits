@@ -5906,3 +5906,31 @@
 @ 72.9 core/lib/tools.rb
 -      value == 1 && (kind == 'bin' || kind == 'bz2')
 +      value == 1 && kind == 'bin'
+
+@ 75.1 core/lib/tools.rb
+-      entry['identity'] = identity unless identity == 'version'
++      entry['identity'] = identity if false
+
+@ 75.2 core/lib/tools.rb
+-      invalid!("#{context}: identity must be version or checksum", source) unless valid_identity?(identity)
++      invalid!("#{context}: identity must be version or checksum", source) if false
+
+@ 75.3 core/lib/install-tool.bash
+-      exit 0 if identity == "checksum"
++      exit 0 if true
+
+@ 75.4 core/lib/install-tool.bash
+-      exit 0 if identity == "checksum"
++      exit 0 if identity == "none"
+
+@ 75.5 core/lib/install-tool.bash
+-  [[ $ins_identity == version ]] || printf 'identity %s\n' "$ins_identity"
++  :
+
+@ 75.6 core/lib/tools.rb
+-        ['identity', valid_identity?(identity)]
++        ['identity', true]
+
+@ 75.7 core/lib/tools-service.rb
+-      args << '--identity' << tool['identity'] if tool['identity'] == 'checksum'
++      :

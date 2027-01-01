@@ -87,5 +87,5 @@ mac|recovery CLI option parsing and metadata key order regressions|47.93 47.94 4
 mac|proof step failure reason and service cleanup failure paths|49.46 50.104 50.105
 mac|snapshot owner refusal keeps the live data before revert|47.96
 mac|failed trial session marker mapping check|47.97
-
 both|bz2 compressed program tool kind installs, checks and refuses bad input|72.1 72.2 72.3 72.4 72.5 72.6 72.7 72.8 72.9
+mac|tool release identity from pinned checksum and start test|75.1 75.2 75.3 75.4 75.5 75.6 75.7
