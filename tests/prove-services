@@ -1741,7 +1741,7 @@ wish_by_name = {}
 wish.each do |entry|
   next unless entry.is_a?(Hash) && entry["name"].is_a?(String) && entry["name"].match?(/\A[a-z0-9][a-z0-9._-]{0,63}\z/)
   next unless entry["version"].is_a?(String) && entry["sha256"].to_s.match?(/\A[0-9a-f]{64}\z/)
-  next unless %w[bin tar tar.gz zip].include?(entry["kind"].to_s) && [0, 1].include?(entry["strip"])
+  next unless %w[bin tar tar.gz zip bz2].include?(entry["kind"].to_s) && [0, 1].include?(entry["strip"])
   next unless entry["program"].is_a?(String) && !entry["program"].empty? && !entry["program"].start_with?("/")
   next unless entry["url"].is_a?(String) && entry["url"].start_with?("https://") && entry["url"].length <= 2000
   test = entry["test"]
@@ -1768,7 +1768,7 @@ parse_manifest = lambda do |mf|
     fields[k] = v if %w[archive kind strip program].include?(k) && v
   end
   return nil unless fields["archive"].to_s.match?(/\A[0-9a-f]{64}\z/)
-  return nil unless %w[bin tar tar.gz zip].include?(fields["kind"].to_s)
+  return nil unless %w[bin tar tar.gz zip bz2].include?(fields["kind"].to_s)
   return nil unless %w[0 1].include?(fields["strip"].to_s)
   prog = fields["program"].to_s
   return nil if prog.empty? || prog.start_with?("/") || prog.split("/", -1).any? { |p| p.empty? || p == "." || p == ".." }

@@ -5862,3 +5862,47 @@
 @ 60.48 core/lib/tools.rb
 -        next false if installer_switch_link?(tool_dir, entry, st)
 +        next false if false
+
+@ 72.1 core/lib/tools.rb
+-    KINDS = %w[bin tar tar.gz zip bz2].freeze
++    KINDS = %w[bin tar tar.gz zip].freeze
+
+@ 72.2 core/lib/install-tool.bash
+-  if (( size > ins_max_bytes )); then
++  if (( size > 4294967296 )); then
+
+@ 72.3 core/lib/install-tool.bash
+-  (( ended[0] == 0 && ended[1] == 0 )) || ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot expand the archive'
++  (( ended[1] == 0 )) || ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot expand the archive'
+
+@ 72.4 core/lib/install-tool.bash
+-  if [[ $got != "$ins_sha256" ]]; then
++  if [[ $got != "$ins_sha256" && $ins_kind != bz2 ]]; then
+
+@ 72.5 core/lib/install-tool.bash
+-    [[ $ins_kind == bin || $ins_kind == bz2 ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
++    [[ $ins_kind == bin ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
+
+@ 72.6 core/lib/install-tool.bash
+-  ins_run_isolated "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
++  "$ins_timeout_bin" -k 5 "$ins_unpack_seconds" "$@" <"$ins_verified" 2>/dev/null | head -c "$((ins_max_bytes + 1))" >"$ins_stage/plain"
+
+@ 72.7 core/lib/install-tool.bash
+-    bz2)
+-      ins_expand_limited /usr/bin/bunzip2 -dc
+-      ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
+-      ins_must cp "$ins_stage/plain" "$ins_stage/unpack/$ins_program"
+-      ins_must chmod 555 "$ins_stage/unpack/$ins_program"
++    bz2)
++      ins_expand_limited /usr/bin/bunzip2 -dc
++      ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
++      ins_must cp "$ins_stage/plain" "$ins_stage/unpack/$ins_program"
++      ins_must chmod 644 "$ins_stage/unpack/$ins_program"
+
+@ 72.8 core/lib/install-tool.bash
+-    bz2)
++    bz2-old)
+
+@ 72.9 core/lib/tools.rb
+-      value == 1 && (kind == 'bin' || kind == 'bz2')
++      value == 1 && kind == 'bin'

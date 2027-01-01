@@ -66,7 +66,7 @@ ins_fail() {
 }
 
 ins_usage() {
-  ins_die usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz|zip] [--strip 0|1] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
+  ins_die usage 'ug-install-tool --name NAME --version VER --url HTTPS_URL --sha256 HEX64 --store DIR [--kind bin|tar|tar.gz|zip|bz2] [--strip 0|1] [--program RELPATH] [--stage-user USER|none] [--test-seconds N] [--test ARG]... [--tools PATH: a program path for tests, refused as root]'
 }
 
 ins_is_root() { [[ $(id -u) -eq 0 ]]; }
@@ -343,7 +343,7 @@ ins_unpack_tar() {
   fi
 }
 
-ins_unpack_expanded() {
+ins_expand_limited() {
   local size
   local -a ended
   ins_net_ensure
@@ -354,6 +354,10 @@ ins_unpack_expanded() {
     ins_fail unpack archive-too-large 'use a smaller archive' none unsafe 'the expanded archive is too large'
   fi
   (( ended[0] == 0 && ended[1] == 0 )) || ins_fail unpack archive-unpack-failed 'replace the release archive' none failed 'cannot expand the archive'
+}
+
+ins_unpack_expanded() {
+  ins_expand_limited "$@"
   ins_unpack_tar "$ins_stage/plain"
 }
 
@@ -432,7 +436,7 @@ ug_install_main() {
     version) ins_die settings "invalid version $ins_version; pin an exact version, never latest" ;;
     url) ins_die unsafe "the URL must start with https://, have no spaces or control characters and be at most 2000 characters (${ins_url%%\?*})" ;;
     sha256) ins_die settings 'sha256 must be 64 lowercase hex digits' ;;
-    kind) ins_die settings "unknown kind $ins_kind; use bin, tar, tar.gz, or zip" ;;
+    kind) ins_die settings "unknown kind $ins_kind; use bin, tar, tar.gz, zip, or bz2" ;;
     strip) ins_die settings '--strip must be 0, or 1 for an archive' ;;
     program) ins_die settings "invalid program path $ins_program; use a plain relative path" ;;
     seconds) ins_die settings "--test-seconds must be 1 to 120, not $ins_test_seconds" ;;
@@ -525,7 +529,7 @@ ug_install_main() {
   if [[ $ins_stage_user != none ]]; then
     ins_must chmod 711 "$ins_stage"
     ins_must chown "$ins_stage_user" "$ins_stage/dl"
-    [[ $ins_kind == bin ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
+    [[ $ins_kind == bin || $ins_kind == bz2 ]] || ins_must chown "$ins_stage_user" "$ins_stage/unpack"
     ins_must chmod 700 "$ins_stage/dl" "$ins_stage/unpack"
     ins_must chmod 755 "$ins_stage/copy"
   fi
@@ -557,6 +561,12 @@ ug_install_main() {
     bin)
       ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
       ins_must cp "$ins_verified" "$ins_stage/unpack/$ins_program"
+      ins_must chmod 555 "$ins_stage/unpack/$ins_program"
+      ;;
+    bz2)
+      ins_expand_limited /usr/bin/bunzip2 -dc
+      ins_must mkdir -p "$ins_stage/unpack/$(dirname "$ins_program")"
+      ins_must cp "$ins_stage/plain" "$ins_stage/unpack/$ins_program"
       ins_must chmod 555 "$ins_stage/unpack/$ins_program"
       ;;
     tar) ins_unpack_tar "$ins_verified" ;;

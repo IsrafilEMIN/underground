@@ -43,11 +43,11 @@ tools:
 |---|---|---|
 | `name` | `^[a-z0-9][a-z0-9._-]{0,63}$`, once in the list, not `result.json` or `install.log` | must be given |
 | `version` | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`, not `latest`, not `current`; text, so quote `"1.10"` | must be given |
-| `kind` | `bin`, `tar`, `tar.gz`, `zip` | `bin` |
+| `kind` | `bin`, `tar`, `tar.gz`, `zip`, `bz2` (one compressed program file, like `bin`) | `bin` |
 | `url` | starts with `https://`, no spaces or control characters, at most 2000 characters; required for `active`, optional for `archived` and `absent` | must be given for `active` |
 | `sha256` | 64 lowercase hex digits in quotes so YAML reads even an all-digit hash as text; required for `active`, optional for `archived` and `absent` | must be given for `active` |
 | `program` | plain relative path matching `[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*`, no `.` or `..` part and no `.git` or `.ug-*` segment in any case | the name |
-| `strip` | 0 or 1; 1 not with `bin` | 0 |
+| `strip` | 0 or 1; 1 not with `bin` or `bz2` | 0 |
 | `test` | 1 to 20 non-empty words, text without control characters, each at most 200 characters; the start test must print the release identity (see below) | `[--version]` |
 | `test_seconds` | 1 to 120 | 15 |
 | `state` | `active`, `archived` or `absent`; an unknown state makes the whole list invalid | `active` |

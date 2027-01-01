@@ -16,7 +16,7 @@ module UG
     HOST_RE = /\A(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\z/
     IPV6_RE = /\A\[?[0-9A-Fa-f:.]+\]?\z/
 
-    KINDS = %w[bin tar tar.gz zip].freeze
+    KINDS = %w[bin tar tar.gz zip bz2].freeze
     LIFECYCLE_STATES = %w[active archived absent].freeze
     RESERVED_NAMES = %w[result.json install.log].freeze
     ENTRY_FIELDS = %w[name version kind url sha256 program strip test test_seconds state].freeze
@@ -100,7 +100,7 @@ module UG
     end
 
     def self.strip_conflict?(value, kind)
-      value == 1 && kind == 'bin'
+      value == 1 && (kind == 'bin' || kind == 'bz2')
     end
 
     def self.test_word_error(word)
@@ -327,6 +327,7 @@ module UG
       end
       strip = item.fetch('strip', 0)
       invalid!("#{context}: strip must be 0 or 1", source) unless strip.is_a?(Integer) && (strip == 0 || strip == 1)
+      invalid!("#{context}: strip cannot be 1 with bz2", source) if strip_conflict?(strip, kind) && kind == 'bz2'
       invalid!("#{context}: strip cannot be 1 with bin", source) if strip_conflict?(strip, kind)
       test = item.fetch('test', ['--version'])
       unless test.is_a?(Array) && test.length.between?(1, 20)
