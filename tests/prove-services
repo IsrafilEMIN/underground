@@ -3297,7 +3297,17 @@ ps_proof_timed_timeout_rollback() {
     rescue StandardError
       false
     end
+    children = lambda do |parent|
+      rows = IO.popen(["/bin/ps", "-axo", "pid=,ppid=,etime=,command="], &:read).to_s.lines
+      tree = [parent.to_s]
+      rows.each do |row|
+        cols = row.split(" ", 4)
+        tree << cols[0] if tree.include?(cols[1])
+      end
+      rows.select { |row| tree.drop(1).include?(row.split(" ", 2)[0]) }.map { |row| row.strip[0, 300] }
+    end
     loop do
+      spawned_at = clock.call
       pid = Process.spawn(
         "#{root}/bin/ug-switch", "--config", config, "--json", "--wait", "60", "on", "pslowtick",
         out: out, err: err
@@ -3335,8 +3345,14 @@ ps_proof_timed_timeout_rollback() {
       end
       # The switch rolls back after TERM; on the installed Mac that calls launchd and may call
       # Tailscale (20 s per call), so let it finish instead of killing it mid-rollback.
+      before = children.call(pid)
       Process.kill("TERM", pid) rescue nil
       term_at = clock.call
+      STDERR.puts format("info: pslowtick TERM sent %.1f s after the switch started", term_at - spawned_at)
+      STDERR.puts "info: switch children at TERM: #{before.empty? ? "none" : before.join(" | ")}"
+      sleep 3
+      later = children.call(pid)
+      STDERR.puts "info: switch children 3 s after TERM: #{later.empty? ? "none" : later.join(" | ")}"
       begin
         Timeout.timeout(90) { _, status = Process.wait2(pid) }
       rescue Timeout::Error
@@ -3345,13 +3361,16 @@ ps_proof_timed_timeout_rollback() {
         Process.wait2(pid) rescue nil
         abort "pslowtick timeout switch did not finish its rollback within 90 s of TERM\n#{evidence}"
       end
-      STDERR.puts format("pslowtick switch rollback after TERM took %.1f s", clock.call - term_at)
-      abort "pslowtick timeout switch failed (exit #{status.exitstatus})\n#{detail.call}" unless status.exitstatus == 1
+      STDERR.puts format("info: pslowtick switch rollback after TERM took %.1f s", clock.call - term_at)
+      unless status.exitstatus == 1
+        abort "pslowtick switch did not stop on TERM: exit #{status.exitstatus} " \
+              "#{format("%.1f", clock.call - term_at)} s after TERM\n#{detail.call}"
+      end
       break
     end
   ' "$PS_FOLDER" "$PS_INSTALLED_HOST" "$state_file" "$PS_WORK/switch.json" 2>"$PS_WORK/pslowtick.err" || {
     /bin/cat -- "$PS_WORK/pslowtick.err" >&2
-    ps_die "pslowtick timeout rollback proof: $(/usr/bin/awk 'NR==1' "$PS_WORK/pslowtick.err")" 1
+    ps_die "pslowtick timeout rollback proof: $(/usr/bin/awk '!/^info: /{print; exit}' "$PS_WORK/pslowtick.err")" 1
   }
   /bin/cat -- "$PS_WORK/pslowtick.err" >&2
   ps_expect_eq '' "$(ps_owner_enabled_list)" 'enabled list after timeout proof rollback'
