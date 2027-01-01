@@ -212,7 +212,7 @@ ct_write_links_stub() {
 module UG
   class Links
     def initialize(config); end
-    def apply(old, fresh, check:)
+    def apply(old, fresh, check:, store: nil)
       []
     end
   end
@@ -358,7 +358,7 @@ require 'places'
 module UG
   class Links
     def initialize(config); end
-    def apply(old_links, new_links, check: false)
+    def apply(old_links, new_links, check: false, store: nil)
       calls = ENV['CT_CALLS']
       if calls
         list = File.exist?(calls) ? JSON.parse(File.read(calls)) : []

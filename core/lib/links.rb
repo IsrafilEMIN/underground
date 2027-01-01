@@ -126,10 +126,12 @@ module UG
       @config = config
     end
 
-    def apply(old_links, new_links, check: false)
+    # A source preview plans into a temporary store, so a check names the store that it planned for.
+    def apply(old_links, new_links, check: false, store: nil)
       s = settings
-      old_map = self.class.link_map(old_links, s[:store])
-      new_map = self.class.link_map(new_links, s[:store])
+      planned = check && store ? store : s[:store]
+      old_map = self.class.link_map(old_links, planned)
+      new_map = self.class.link_map(new_links, planned)
       return (old_map.keys | new_map.keys).select { |k| old_map[k] != new_map[k] }.sort if check
       request = { 'format' => FORMAT, 'user' => s[:user], 'owner' => s[:owner], 'home' => s[:home],
                   'root' => s[:root], 'store' => s[:store], 'old' => old_map, 'new' => new_map }
