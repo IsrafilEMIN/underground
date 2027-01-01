@@ -313,6 +313,41 @@ module UG
       raw
     end
 
+    def self.read_store_key(store, name)
+      unless name.is_a?(String) && KEY_NAME_RE.match?(name)
+        secret_error!(78, 'secret-settings', 'the service secret name is not valid',
+                      'correct services.yml and run the sync again')
+      end
+      dir = File.join(store.to_s, 'keys')
+      st = Files.lstat(dir)
+      secret_error!(78, 'secret-settings', 'the service secret is missing',
+                    'ask the owner to grant the key and run ug-sync') if st.nil?
+      unless Paths.dir_problem(dir, st, uids: nil, mask: 0o022).nil?
+        secret_error!(77, 'secret-unsafe', 'the secret key store is not safe')
+      end
+      path = File.join(dir, name)
+      status = file_status(path, uid: nil, mask: 0o077, max: SECRET_MAX)
+      unless status == :ok
+        if %i[missing empty].include?(status)
+          secret_error!(78, 'secret-settings', "the service secret is #{status}",
+                        'ask the owner to grant the key and run ug-sync')
+        elsif status == :unreadable
+          secret_error!(77, 'secret-unsafe', 'the service secret cannot be checked')
+        else
+          secret_error!(77, 'secret-unsafe', 'the service secret is not a closed owner file')
+        end
+      end
+      raw = Files.read(path, SECRET_MAX)
+      secret_error!(77, 'secret-unsafe', 'the service secret cannot be read') unless raw
+      raw = raw.byteslice(0, raw.bytesize - 1) if raw.end_with?("\n")
+      if raw.empty?
+        secret_error!(78, 'secret-settings', 'the service secret is empty',
+                      'ask the owner to grant the key and run ug-sync')
+      end
+      secret_error!(77, 'secret-unsafe', 'the service secret is not valid') if raw.include?("\x00")
+      raw
+    end
+
     def self.secret_paths(config)
       paths = config.is_a?(Hash) && config['secrets'].is_a?(Hash) ? config['secrets'].values.grep(String) : []
       paths += begin
