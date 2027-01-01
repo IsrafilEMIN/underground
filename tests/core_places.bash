@@ -2543,3 +2543,170 @@ RUBY
   [[ -f $CP_DATA/places/$new.json && -d $CP_STORE/$new ]] ||
     fail 'the active commit manifest and folder stay'
 }
+
+t_73_1() {
+  cp_fixture
+  cat >"$CP_SRC/values.yml" <<'YAML'
+MODEL: model-two
+ROOT: /opt/example
+YAML
+  cat >"$CP_SRC/models.yml" <<'YAML'
+# keep comment
+model: "@MODEL@"
+role: "owner/@MODEL@:high"
+root: "@ROOT@"
+literal: "@lowercase@"
+YAML
+  cat >"$CP_SRC/roles.yml" <<'YAML'
+keeping:
+  role: "owner/@MODEL@:high"
+YAML
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: models.yml
+    to: .config/models.yml
+    values: values.yml
+  - from: roles.yml
+    to: .config/roles.yml
+    values: values.yml
+YAML
+  cp_run 0
+  cp_ok
+  local stored=$CP_STORE/$CP_COMMIT/models.yml before_tree expected
+  expected=$'# keep comment\nmodel: "model-two"\nrole: "owner/model-two:high"\n'
+  expected+=$'root: "/opt/example"\nliteral: "@lowercase@"'
+  assert_eq "$expected" "$(<"$stored")" 'values render in the placed file and keep other bytes'
+  assert_eq $'keeping:\n  role: "owner/model-two:high"' "$(<"$CP_STORE/$CP_COMMIT/roles.yml")" \
+    'one values file renders several places'
+  [[ ! -e $CP_STORE/$CP_COMMIT/values.yml ]] || fail 'the values file is not placed'
+  assert_eq 444 "$(/usr/bin/ruby -e 'print((File.stat(ARGV[0]).mode & 0o777).to_s(8))' "$stored")" \
+    'the rendered file stays read only'
+  cp_run 0
+  cp_ok
+  assert_eq "$CP_COMMIT" "$(readlink "$CP_STORE/current")" 'a repeated delivery reuses the rendered commit'
+  before_tree=$(tree_digest "$CP_ROOT")
+  cp "$CP_SRC/models.yml" "$CP_SRC2/models.yml" || fail 'cannot copy the template'
+  cp "$CP_SRC/roles.yml" "$CP_SRC2/roles.yml" || fail 'cannot copy the template'
+  cp "$CP_SRC/values.yml" "$CP_SRC2/values.yml" || fail 'cannot copy the values'
+  cp "$CP_SRC/places.yml" "$CP_SRC2/places.yml" || fail 'cannot copy the places'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'check mode validates values and changes nothing'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 ]] || fail 'check mode wrote a rendered commit'
+  printf 'MODEL: model-three\nROOT: /opt/example\n' >"$CP_SRC2/values.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_ok
+  assert_contains 'owner/model-three:high' "$(<"$CP_STORE/$CP_COMMIT2/roles.yml")" \
+    'changed values render a new generation'
+  assert_eq "$CP_COMMIT2" "$(readlink "$CP_STORE/current")" 'the new rendered generation is active'
+}
+
+t_73_2() {
+  cp_fixture
+  printf 'stable\n' >"$CP_SRC/stable.txt"
+  printf 'places:\n  - from: stable.txt\n    to: .config/stable.txt\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_ok
+  local current before_tree
+  current=$(readlink "$CP_STORE/current")
+  before_tree=$(tree_digest "$CP_ROOT")
+  printf 'KNOWN: value\n' >"$CP_SRC2/values.yml"
+  printf 'id: "@MISSING@"\n' >"$CP_SRC2/config.yml"
+  printf 'places:\n  - from: config.yml\n    to: .config/config.yml\n    values: values.yml\n' >"$CP_SRC2/places.yml"
+  cp_run 0 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'an unknown placeholder is refused'
+  assert_contains 'unknown placeholder' "$(cp_err_field message)" 'the refusal names the unknown placeholder'
+  assert_contains '@MISSING@' "$(cp_err_field message)" 'the refusal names the token'
+  assert_eq "$current" "$(readlink "$CP_STORE/current")" 'an unknown placeholder keeps current'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unknown placeholder changes nothing'
+  [[ ! -e $CP_STORE/$CP_COMMIT2 && ! -e $CP_DATA/places/$CP_COMMIT2.json ]] ||
+    fail 'an unknown placeholder wrote a commit or manifest'
+  cp_run 1 '' "$CP_SRC2" "$CP_COMMIT2"
+  cp_err 78 'check mode refuses an unknown placeholder'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'a check refusal changes nothing'
+}
+
+t_73_3() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  local before_tree
+  before_tree=$(tree_digest "$CP_ROOT")
+  printf 'bad-name: text\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'an unsafe token name is refused'
+  assert_contains 'unsafe token name' "$(cp_err_field message)" 'the unsafe token message names the token rule'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unsafe token name changes nothing'
+  cat >"$CP_SRC/values.yml" <<'YAML'
+TOKEN: "two\nlines"
+YAML
+  cp_run 0
+  cp_err 78 'a value with a newline is refused'
+  assert_contains 'must be safe text' "$(cp_err_field message)" 'the unsafe value message names safe text'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'an unsafe value changes nothing'
+  cat >"$CP_SRC/values.yml" <<'YAML'
+TOKEN: "see @OTHER@"
+YAML
+  cp_run 0
+  cp_err 78 'a value with a placeholder is refused'
+  assert_contains 'must be safe text' "$(cp_err_field message)" 'the nested placeholder message names safe text'
+  printf 'KNOWN: ok\n' >"$CP_SRC/values.yml"
+  printf 'id: "@1BAD@"\n' >"$CP_SRC/a.txt"
+  cp_run 0
+  cp_err 78 'a malformed placeholder is refused'
+  assert_contains 'unknown placeholder' "$(cp_err_field message)" 'a malformed token counts as unknown'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'unsafe values change nothing'
+}
+
+t_73_4() {
+  cp_fixture
+  printf 'a\n' >"$CP_SRC/a.txt"
+  printf 'KNOWN: value\n' >"$CP_SRC/values.yml"
+  printf 'KNOWN: other\n' >"$CP_SRC/other.yml"
+  local before_tree
+  before_tree=$(tree_digest "$CP_ROOT")
+  cat >"$CP_SRC/places.yml" <<'YAML'
+places:
+  - from: a.txt
+    to: .config/a.txt
+    values: values.yml
+  - from: a.txt
+    to: .config/b.txt
+    values: other.yml
+YAML
+  cp_run 0
+  cp_err 78 'one source cannot use two values files'
+  assert_contains 'differ in values' "$(cp_err_field message)" 'the values conflict message is shown'
+  printf 'places:\n  - from: a.txt\n    values: /etc/passwd\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'an absolute values path is refused'
+  mkdir -p "$CP_SRC/dir"
+  printf 'inside\n' >"$CP_SRC/dir/file"
+  printf 'places:\n  - from: dir\n    to: .config/dir\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a folder source cannot use values'
+  assert_contains 'values needs a plain file source' "$(cp_err_field message)" \
+    'the folder refusal names the plain file rule'
+  printf 'places:\n  - from: tool:gh/bin/gh\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a tool source cannot use values'
+  assert_contains 'values can be used only with a plain file' "$(cp_err_field message)" \
+    'the tool refusal names the plain file rule'
+  printf 'places:\n  - from: key:k\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  cp_run 0
+  cp_err 78 'a key source cannot use values'
+  printf 'places:\n  - from: a.txt\n    to: .config/a.txt\n    values: values.yml\n' >"$CP_SRC/places.yml"
+  printf -- '- one\n- two\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'a values file that is not a map is refused'
+  assert_contains 'must hold a map' "$(cp_err_field message)" 'the values map refusal is named'
+  printf 'KNOWN: [unclosed\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_err 78 'invalid values YAML is refused'
+  assert_contains 'is not valid YAML' "$(cp_err_field message)" 'the values YAML refusal is named'
+  assert_eq "$before_tree" "$(tree_digest "$CP_ROOT")" 'invalid values declarations change nothing'
+  printf 'KNOWN: value\n' >"$CP_SRC/values.yml"
+  cp_run 0
+  cp_ok
+  assert_eq 'a' "$(<"$CP_STORE/$CP_COMMIT/a.txt")" 'values without tokens keep the source bytes'
+}

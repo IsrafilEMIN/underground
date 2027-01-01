@@ -25,6 +25,11 @@ module UG
     MIN_SECRET_SCAN = 8
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
+    TOKEN_RE = /\A[A-Z_][A-Z0-9_]{0,63}\z/.freeze
+    PLACEHOLDER_RE = /@[A-Z0-9_]+@/.freeze
+    VALUE_MAX = 4096
+    VALUES_MAX = 1_048_576
+    VALUES_SOURCE_MAX = 4_194_304
     KEYS_DIR, MANIFEST_DIR, SERVICES_DIR, COMMITS_DIR = %w[keys places services commits].freeze
     PRIOR_SECONDS = 30 * 24 * 60 * 60
     APPROVAL_FILE, JOURNAL_FILE = %w[withdrawal-approval.json withdrawal-journal.json].freeze
@@ -55,7 +60,8 @@ module UG
       'state' => { type: :array }, 'cache' => { type: :array }
     }.freeze
     PLACE_ENTRY_TABLE = {
-      'prepare' => { type: :any }, 'from' => { type: :string, pattern: PRINTABLE_RE, required: true },
+      'prepare' => { type: :any }, 'values' => RELATIVE_FIELD,
+      'from' => { type: :string, pattern: PRINTABLE_RE, required: true },
       'to' => RELATIVE_FIELD, 'requires_tool' => { type: :string, pattern: PRINTABLE_RE },
       'validator' => { type: :string, pattern: UG::VALIDATOR_NAME_RE }
     }.freeze
@@ -618,7 +624,8 @@ module UG
       validate_sources!(source, groups, owner_only, decl[:owner_real])
       plans = groups.map do |key, list|
         first = list.first
-        { kind: key[0], name: key[1], entries: list, requires: first[:requires], held: held?(first) }
+        { kind: key[0], name: key[1], entries: list, requires: first[:requires], held: held?(first),
+          values: first[:values_rel] }
       end
       resolve_placements!(plans, old['placements'], decl[:old_links], decl[:old_keys])
       new_links = build_links(plans, decl[:old_links])
@@ -730,7 +737,7 @@ module UG
       target = File.join(@store, commit)
       if Files.lstat(target)
         check_plain_target!(target)
-        if !state[:stage] && plans.none? { |item| item[:requires] }
+        if !state[:stage] && plans.none? { |item| item[:requires] || item[:values] }
           check_stage_owner_only!(target, owner_only)
           unless target_matches_plans?(source, plans, target, recovery_files)
             settings_error!('the store already holds different content for this commit')
@@ -1794,6 +1801,9 @@ module UG
         end
         refused!("#{where}: prepare is not supported in this step") if item.key?('prepare')
         kind, from_rel, key_name, tool_name, tool_path, display_from = parse_from(item['from'], where)
+        if item.key?('values') && kind != :path
+          settings_error!("#{where}: values can be used only with a plain file from the commit")
+        end
         requires = if item.key?('requires_tool')
                      name, version = Tools.requirement(item['requires_tool'], tools, where) do |message|
                        settings_error!(message)
@@ -1803,7 +1813,7 @@ module UG
         requires = { name: tool_name, version: tools[tool_name] } if kind == :tool && requires.nil?
         { from: item['from'], display_from: display_from, kind: kind, from_rel: from_rel,
           key: key_name, tool_name: tool_name, tool_path: tool_path, to: item['to'],
-          requires: requires, validator: parse_validator(item, kind, tools, where) }
+          values_rel: item['values'], requires: requires, validator: parse_validator(item, kind, tools, where) }
       end
       unless owner_only.empty?
         entries.each do |entry|
@@ -1919,6 +1929,8 @@ module UG
         else
           settings_error!("#{where}: to must be a plain relative path inside the agent home")
         end
+      when 'values'
+        settings_error!("#{where}: values must be a plain relative path inside the commit")
       when 'requires_tool'
         settings_error!("#{where}: requires_tool must be given as text")
       when 'validator'
@@ -2118,6 +2130,9 @@ module UG
           if entry[:validator] != first[:validator]
             settings_error!('places.yml: two entries for the same source differ in validator')
           end
+          if entry[:values_rel] != first[:values_rel]
+            settings_error!('places.yml: two entries for the same source differ in values')
+          end
         end
       end
     end
@@ -2153,7 +2168,70 @@ module UG
         end
         check_source_path!(source, first[:from_rel], first[:from_rel], 'in the commit',
                            owner_only, owner_real, false)
+        next unless first[:values_rel]
+        values = load_values_file!(source, first[:values_rel], owner_only, owner_real)
+        rendered = render_values!(source, first[:from_rel], values)
+        list.each { |entry| entry[:rendered] = rendered }
       end
+    end
+
+    def load_values_file!(source, rel, owner_only, owner_real)
+      unsafe!("places.yml: values file #{safe_field(rel)} is an owner_only item") if under_any?(rel, owner_only)
+      check_source_path!(source, rel, rel, 'in the commit', owner_only, owner_real, false)
+      path = File.join(source, rel)
+      st = Files.lstat(path)
+      settings_error!("places.yml: values file #{safe_field(rel)} is not a plain file") unless st&.file? && !st.symlink?
+      raw = Files.read(path, VALUES_MAX, before: st)
+      settings_error!("places.yml: values file #{safe_field(rel)} cannot be read") unless raw
+      raw = raw.dup.force_encoding(Encoding::UTF_8)
+      unless raw.valid_encoding?
+        settings_error!("places.yml: values file #{safe_field(rel)} is not valid UTF-8 text")
+      end
+      doc = begin
+        Schema.parse_yaml(raw)
+      rescue Schema::Invalid => error
+        text = error.reason == :root ? 'must hold a map' : 'is not valid YAML'
+        settings_error!("places.yml: values file #{safe_field(rel)} #{text}")
+      end
+      doc.each_with_object({}) do |(name, value), values|
+        unless name.is_a?(String) && TOKEN_RE.match?(name)
+          settings_error!("places.yml: values file #{safe_field(rel)} has an unsafe token name")
+        end
+        safe = value.is_a?(String) && value.valid_encoding? && value.bytesize <= VALUE_MAX &&
+               (value.empty? || PRINTABLE_RE.match?(value)) && !value.match?(PLACEHOLDER_RE)
+        unless safe
+          settings_error!("places.yml: value for @#{name}@ in #{safe_field(rel)} must be safe text")
+        end
+        values[name] = value
+      end
+    end
+
+    def render_values!(source, rel, values)
+      path = File.join(source, rel)
+      st = Files.lstat(path)
+      raw = st && st.file? && !st.symlink? ? Files.read(path, VALUES_SOURCE_MAX, before: st) : nil
+      settings_error!("places.yml: values needs a plain file source, not #{safe_field(rel)}") unless raw
+      text = raw.dup.force_encoding(Encoding::UTF_8)
+      unless text.valid_encoding?
+        settings_error!("places.yml: from #{safe_field(rel)} is not valid UTF-8 text for values")
+      end
+      text.gsub(PLACEHOLDER_RE) do |placeholder|
+        name = placeholder[1...-1]
+        unless values.key?(name)
+          settings_error!("places.yml: unknown placeholder #{placeholder[0, 80]} in #{safe_field(rel)}",
+                          'declare it in the values file or remove it')
+        end
+        values[name]
+      end
+    end
+
+    def write_rendered!(path, rendered)
+      st = Files.lstat(path)
+      unsafe!('the staged values file is not a plain file') unless st && st.file? && !st.symlink?
+      raw = Files.read(path, VALUES_SOURCE_MAX, before: st)
+      unsafe!('the staged values file cannot be read') unless raw
+      return if raw.dup.force_encoding(Encoding::UTF_8) == rendered
+      Files.write(path, rendered, st.mode & 0o777)
     end
 
     def tool_source_dir(entry)
@@ -2475,6 +2553,7 @@ module UG
             add_dest!(dests, plan[:name])
             root, rel = plan_source_paths(source, plan)
             copy_item(root, rel, stage, plan[:name], false)
+            write_rendered!(File.join(stage, plan[:name]), plan[:entries].first[:rendered]) if plan[:values]
           end
         end
         recovery_files.each do |rel|
