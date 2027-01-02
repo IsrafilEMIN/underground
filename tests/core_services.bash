@@ -3072,3 +3072,59 @@ t_76_4() {
     puts a == b ? "same" : "different"')
   assert_eq different "$out" 'a changed sandbox choice restarts the running job'
 }
+
+t_76_5() {
+  local out dir
+  ug_mktemp_dir
+  dir=$(cd "$UG_TMPDIR" && pwd -P)
+  mkdir -p "$dir/real" "$dir/open" && chmod 700 "$dir/real" && chmod 777 "$dir/open" && ln -s /private/tmp "$dir/link" ||
+    fail 'cannot make the folders'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    c = UG::Services::Confinement; d = ARGV[0]
+    puts %w[real link open none].map { |n| c.own_folder?("#{d}/#{n}") }.join(" ")
+    puts c.own_folder?("#{d}/real", Process.uid + 1)' "$dir") || fail "the check crashed: $out"
+  assert_eq $'true false false false\nfalse' "$out" 'only a real private folder of the account counts as its temp folder'
+}
+
+t_76_6() {
+  sv_fixture
+  sv_manifest "$SV_COMMIT" "$(s76_held false null)"
+  mkdir -p "$SV_STORE/$SV_COMMIT/bin" && printf '#!/bin/sh\nexit 0\n' >"$SV_STORE/$SV_COMMIT/bin/one" &&
+    chmod 755 "$SV_STORE/$SV_COMMIT/bin/one" || fail 'cannot make the program'
+  sv_engine_run "$SV_COMMIT" one
+  assert_eq false "$(s76_field sandbox)" 'the plain service is marked'
+  local before
+  before=$(s76_field job_digest)
+  sv_manifest "$SV_COMMIT" "$(s76_held true '{"name":"gamma","version":"9.9"}')"
+  sv_engine_run "$SV_COMMIT" one
+  assert_contains held "$(sv_fact one)" 'the service is held'
+  assert_eq nil "$(s76_field sandbox)" 'a held service gets the sandbox back'
+  [[ $(s76_field job_digest) != "$before" ]] || fail 'the running job does not restart in the sandbox'
+  sv_manifest "$SV_COMMIT" "$(s76_held false null)"
+  sv_engine_run "$SV_COMMIT" one
+  sv_manifest "$SV_COMMIT" "$(s76_held false '{"name":"gamma","version":"9.9"}')"
+  sv_engine_run "$SV_COMMIT" one
+  assert_eq false "$(s76_field sandbox)" 'a held service keeps the choice that the config still has'
+}
+
+s76_held() {
+  local extra=
+  [[ $1 == true ]] || extra=',"sandbox":false'
+  printf '{"format":1,"commit":"%s","owner_only":[],"tools":{},"services":[{"name":"one","run":["store:bin/one"],"as":"agent","when":"always","when_kind":"always","interval":null,"calendar":null,"requires":%s,"route":null,"upstream":null,"allowed_args":[],"limit":null%s}]}' \
+    "$SV_COMMIT" "$2" "$extra"
+}
+
+s76_field() {
+  /usr/bin/ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["services"][0][ARGV[1]].inspect' "$SV_STORE/services-agent.json" "$1"
+}
+
+t_76_7() {
+  sv_runner_fixture
+  export SV_AS=agent
+  printf '#!/bin/sh\nprintf "%%s\\n" "$TMPDIR"\n' >"$SV_ROOT/prog.sh"
+  local base='[{"name":"ask","as":"agent","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'"$SV_ROOT/prog.sh"'"],"paths":[],"enabled":true,"held":false'
+  sv_runner_run "$base}]" ask
+  assert_eq "$SV_T/agent-temp" "$(<"$SV_T/run.out")" 'a narrow tool gets the private temp folder'
+  sv_runner_run "$base"',"env":{"TMPDIR":"'"$SV_AGENT_HOME"'"}}]' ask
+  assert_eq "$SV_AGENT_HOME" "$(<"$SV_T/run.out")" 'the temp folder from services.yml wins'
+}

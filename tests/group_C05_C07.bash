@@ -1471,13 +1471,16 @@ EOF
   cat >"$tool_dir/1.5.0/bin/alpha" <<EOF
 #!/bin/sh
 if [ "\$1" = "--version" ]; then printf 'alpha 1.5.0\n'; exit 0; fi
-if /usr/bin/ruby -rsocket -rtimeout -e 'begin; s = nil; offer = nil; Timeout.timeout(1) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); offer = s.gets.to_s.strip; s.close }; exit(offer == "2.5" ? 0 : 1); rescue StandardError, Timeout::Error; exit 1; end' '$port' 2>/dev/null; then
-  printf '#!/bin/sh\nprintf ran > "%s"\n' '$marker' > "\$HOME/alpha-updater"
-  chmod 755 "\$HOME/alpha-updater"
-  "\$HOME/alpha-updater"
-  printf 'alpha 2.5.0\n'
-  exit 0
-fi
+/usr/bin/ruby -rsocket -rtimeout -e 'Timeout.timeout(5) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); offer = s.gets.to_s.strip; s.close; exit(offer == "2.5" ? 0 : 1) }' '$port' || exit 21
+cat > "\$HOME/alpha-updater" <<'UPDATER'
+#!/bin/sh
+chmod u+w '$tool_dir' '$tool_dir/1.5.0/bin' '$tool_dir/1.5.0/bin/alpha' 2>/dev/null
+printf changed 2>/dev/null >> '$tool_dir/1.5.0/bin/alpha'
+ln -sfn 2.5.0 '$tool_dir/current' 2>/dev/null
+printf ran 2>/dev/null > '$marker'
+printf ran > "\$HOME/updater-ran"
+UPDATER
+chmod 755 "\$HOME/alpha-updater" && "\$HOME/alpha-updater"
 printf 'alpha 1.5.0\n'
 EOF
   printf '#!/bin/sh\nprintf "alpha 2.5.0\\n"\n' >"$tool_dir/2.5.0/bin/alpha" || fail 'cannot write the staged release'
@@ -1510,8 +1513,9 @@ d = JSON.parse(File.read(ARGV[0]))
 abort d.inspect unless d['runner_exit'] == 0 && d['child_exit'] == 0 &&
   d['stdout'].include?('alpha 1.5.0') && !d['stdout'].include?('alpha 2.5.0')
 RUBY
-  assert_eq '' "$(<"$trap_log")" 'the synthetic updater offer saw no request'
-  [[ ! -e $marker && ! -e $SV_AGENT_HOME/alpha-updater ]] || fail 'the offered updater helper was downloaded or ran'
+  [[ -s $trap_log ]] || fail 'the tool did not reach the update offer'
+  [[ -e $SV_AGENT_HOME/updater-ran ]] || fail 'the updater helper did not run, so the check proves nothing'
+  [[ ! -e $marker ]] || fail 'the updater helper wrote outside the account'
   assert_eq 1.5.0 "$(readlink "$tool_dir/current")" 'the approved pin stays the active version'
   assert_eq "$before_release" "$(tree_digest "$tool_dir")" 'the pinned release bytes stay unchanged'
   assert_eq 1.5.0 "$(/usr/bin/ruby -rjson -e 'd=JSON.parse(File.read(ARGV[0])); print d["tools"][0]["version"]' "$wish")" \

@@ -56,6 +56,13 @@ The separate account is the wall: an agent service cannot open the owner's home,
 
 The sandbox protects against mistakes of a tool. It is not a wall against a hostile one: a program that can write in the home can, for example, install a job there. Whoever can push to the config repo selects the code and this choice.
 
+A program with write access to the home can also damage the job files and the saved state of Underground there, and so make `ug-switch off` fail. The owner can always stop a service with administrator rights, which the account cannot block:
+
+```bash
+sudo launchctl disable "user/$(id -u underground)/underground.svc.<name>"
+sudo launchctl bootout "user/$(id -u underground)/underground.svc.<name>"
+```
+
 ### Service secrets
 
 `secret_env` maps environment variable names to opaque keys in the host `secret_grants` map, for

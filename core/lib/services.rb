@@ -570,9 +570,16 @@ module UG
       # The private temp and cache folders that macOS gives this account (confstr _CS_DARWIN_USER_TEMP_DIR
       # and _CS_DARWIN_USER_CACHE_DIR). The shared /tmp is not one of them.
       def self.temp_dirs
-        [65_537, 65_538].map { |key| Etc.confstr(key).to_s.chomp('/') }.select { |path| Paths.plain_absolute?(path) }
+        [65_537, 65_538].map { |key| Etc.confstr(key).to_s.chomp('/') }.select { |path| own_folder?(path) }
       rescue SystemCallError, ArgumentError
         []
+      end
+
+      # A service can replace its temp folder with a link to widen the next profile, so a link never counts.
+      def self.own_folder?(path, uid = Process.uid)
+        return false unless Paths.plain_absolute?(path)
+        st = Files.lstat(path, SystemCallError)
+        !st.nil? && st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
       end
 
       # Narrow tools read everything that the account can read and use the network. They write only in the
@@ -587,8 +594,6 @@ module UG
 
       def self.redirect_env(home, layout, tool)
         env = {}
-        temp = temp_dirs.first
-        env['TMPDIR'] = temp if temp
         return env if tool.nil?
         state_prefix = "#{DATA_ROOTS['state']}#{tool}/"
         cache_prefix = "#{DATA_ROOTS['cache']}#{tool}/"
@@ -823,11 +828,11 @@ module UG
             held << name
             facts << { 'name' => "service #{name}", 'text' => "held: needs #{entry['requires']['name']}@#{entry['requires']['version']}" }
             prev = prev_jobs[name]
-            desired[name] = prev.merge('held' => true, 'enabled' => true) if prev.is_a?(Hash)
+            desired[name] = kept_spec(prev, entry).merge('held' => true, 'enabled' => true) if prev.is_a?(Hash)
             states[name] = { 'state' => 'held' }
           elsif spec['error']
             prev = prev_jobs[name]
-            desired[name] = prev.merge('enabled' => true, 'error' => spec['error']) if prev.is_a?(Hash)
+            desired[name] = kept_spec(prev, entry).merge('enabled' => true, 'error' => spec['error']) if prev.is_a?(Hash)
             mark_error.call(name, spec['error'])
           else
             desired[name] = spec
@@ -967,6 +972,14 @@ module UG
         spec['tool_versions'] = versions unless versions.empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
+      end
+
+      # A held or failing service keeps its last good definition, but not a missing sandbox that the config dropped.
+      def kept_spec(prev, entry)
+        return prev if prev['sandbox'] != false || entry['sandbox'] == false
+        kept = prev.reject { |key, _value| key == 'sandbox' }
+        kept['job_digest'] = Services.job_digest(kept, @root) if kept['when_kind'] == 'always'
+        kept
       end
 
       def service_summary(spec)
@@ -1721,7 +1734,11 @@ module UG
         profile = Confinement.profile(home)
         tool = tool_name(Array(entry['argv']).first)
         tool ||= tools[0] if tools.length == 1
-        { 'sandbox' => sandbox, 'profile' => profile, 'env' => Confinement.redirect_env(home, layout, tool) }
+        env = Confinement.redirect_env(home, layout, tool)
+        temp = Confinement.temp_dirs.first
+        own = entry['env'].is_a?(Hash) && entry['env'].key?('TMPDIR')
+        env = { 'TMPDIR' => temp }.merge(env) if temp && !own
+        { 'sandbox' => sandbox, 'profile' => profile, 'env' => env }
       end
 
       def tool_name(arg)
