@@ -546,6 +546,36 @@ module UG
       nil
     end
 
+    # A login key with a passphrase works for jobs only while the owner's key agent holds it, and the agent is
+    # empty after a restart. Returns the first such key the agent does not hold, so the status can say so.
+    def self.missing_agent_key(pubs, sock)
+      held = nil
+      pubs.each do |pub|
+        next unless pub.is_a?(String) && pub.end_with?('.pub') && Paths.plain_absolute?(pub)
+        priv = pub.delete_suffix('.pub')
+        next unless File.file?(pub) && File.file?(priv) && File.readable?(priv)
+        open, = ChildProcess.run(['/usr/bin/ssh-keygen', '-y', '-P', '', '-f', priv], env: { 'PATH' => '/usr/bin:/bin' },
+                                 timeout: 10, max_output: 65_536, stderr: 0)
+        next if open.success?
+        listed, out = ChildProcess.run(['/usr/bin/ssh-keygen', '-lf', pub], env: { 'PATH' => '/usr/bin:/bin' },
+                                       timeout: 10, max_output: 65_536, stderr: 0)
+        print = listed.success? ? out.to_s.split[1] : nil
+        next if print.nil?
+        if held.nil?
+          held = []
+          if sock
+            ok, list = ChildProcess.run(['/usr/bin/ssh-add', '-l'], env: { 'PATH' => '/usr/bin:/bin', 'SSH_AUTH_SOCK' => sock },
+                                        timeout: 10, max_output: 65_536, stderr: 0)
+            held = list.to_s.lines.map { |line| line.split[1] }.compact if ok.success?
+          end
+        end
+        return priv unless held.include?(print)
+      end
+      nil
+    rescue SystemCallError, Timeout::Error
+      nil
+    end
+
     class Confinement
       SANDBOX = '/usr/bin/sandbox-exec'.freeze
 
@@ -912,6 +942,7 @@ module UG
         end
         status_problems = collect_job_problems(desired, prev_jobs, owner_home, agent_home, error_names, facts)
         problems.concat(status_problems)
+        problems.concat(login_key_problems) if desired.values.any? { |s| s['enabled'] != false }
         final_new_by_key = route_plan_data['new_by_key'].reject { |_k, r| error_names[r['name']] == true }
         final_removed = route_plan_data['previous'].keys.reject { |k| final_new_by_key.key?(k) }.sort
         extra_keys = final_removed.reject do |k|
@@ -993,6 +1024,16 @@ module UG
         return 'on (on call)' unless spec['when_kind'] == 'at'
         cal = spec['calendar'] || [0, 0]
         format('on (at %02d:%02d)', cal[0].to_i, cal[1].to_i)
+      end
+
+      def login_key_problems
+        keys = @config['account'].is_a?(Hash) ? @config['account']['login_keys'] : nil
+        return [] unless keys.is_a?(Array)
+        key = Services.missing_agent_key(keys, Links.agent_socket)
+        return [] unless key
+        [{ 'id' => 'login-key',
+           'text' => "the key agent does not hold the login key #{key}, so jobs cannot log in to the agent account",
+           'do' => "unlock it once after each restart with: ssh-add #{key}" }]
       end
 
       def service_problem(name, text)
@@ -1175,13 +1216,14 @@ module UG
             next
           end
           append_status_facts(name, info, facts)
-          text = job_problem(info, on_call)
+          text = job_problem(info, on_call, spec['when_kind'])
           problems << service_problem(name, text) if text
         end
         problems
       end
 
-      def job_problem(info, on_call)
+      # A daily job reports its first failed run: three in a row would be three days without a word.
+      def job_problem(info, on_call, kind = nil)
         return 'effect uncertain; reconcile receiver evidence before retrying' if info['pending'].is_a?(Hash)
         return if on_call
         if info['crash_loop'] == true || info['unready'] == true
@@ -1192,6 +1234,8 @@ module UG
           'it timed out'
         elsif info['failures'].is_a?(Integer) && info['failures'] >= 3
           'it keeps crashing'
+        elsif kind == 'at' && info['failures'].is_a?(Integer) && info['failures'] >= 1
+          "its last run failed (exit #{info['last_exit'].is_a?(Integer) ? info['last_exit'] : 'unknown'})"
         elsif info['loaded'].nil?
           'its status could not be read'
         elsif info['loaded'] == false

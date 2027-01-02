@@ -3151,3 +3151,39 @@ t_76_8() {
   assert_eq 0 "$SV_RUN_RC" "the agent service runs ($(<"$SV_T/run.err"))"
   assert_eq none "$(<"$SV_T/run.out")" 'an agent service never gets the key agent of the owner'
 }
+
+t_76_9() {
+  local d out pid
+  d=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$d")
+  ssh-keygen -q -t ed25519 -N secretpw -f "$d/locked" && ssh-keygen -q -t ed25519 -N '' -f "$d/open" || fail 'cannot make keys'
+  printf '#!/bin/sh\necho secretpw\n' >"$d/pass" && chmod 755 "$d/pass"
+  pid=$(/usr/bin/ssh-agent -a "$d/agent" -s | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+  [[ -n $pid ]] || fail 'cannot start a test agent'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    s = UG::Services; d = ARGV[0]; sock = "#{d}/agent"
+    puts s.missing_agent_key(["#{d}/open.pub"], sock).inspect
+    puts s.missing_agent_key(["#{d}/open.pub", "#{d}/locked.pub"], sock)
+    puts s.missing_agent_key(["#{d}/locked.pub"], nil)
+    system({ "SSH_AUTH_SOCK" => sock, "SSH_ASKPASS" => "#{d}/pass", "SSH_ASKPASS_REQUIRE" => "force" },
+           "/usr/bin/ssh-add", "#{d}/locked", in: "/dev/null", err: "/dev/null") or abort "ssh-add failed"
+    puts s.missing_agent_key(["#{d}/locked.pub"], sock).inspect' "$d" 2>&1)
+  kill "$pid" 2>/dev/null
+  assert_eq "nil
+$d/locked
+$d/locked
+nil" "$out" 'a passphrase login key counts as missing until the key agent holds it'
+}
+
+t_76_10() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    e = UG::Services::Engine.allocate
+    info = { "loaded" => true, "failures" => 1, "last_exit" => 3 }
+    puts e.send(:job_problem, info, false, "at").inspect
+    puts e.send(:job_problem, info, false, "every").inspect
+    puts e.send(:job_problem, info.merge("failures" => 0), false, "at").inspect')
+  assert_eq '"its last run failed (exit 3)"
+nil
+nil' "$out" 'a daily job reports its first failed run, a frequent job waits for three'
+}
