@@ -19,7 +19,7 @@
 #   active refusal (two consecutive polls must be unreachable or timed out),
 #   then records every accept timestamp after that point. After the target
 #   boots, the operator verifies on the target that
-#   "pfctl -a com.apple/opt-underground-prod -sr" equals the 11 approved rules
+#   "pfctl -a com.apple/opt-underground-prod -sr" equals the 14 approved rules
 #   and "launchctl print system/underground.firewall-production" shows the
 #   loaded job, then creates the marker on the client host (touch "$marker").
 #   The marker mtime is the anchor-verified checkpoint. The driver PASSes only

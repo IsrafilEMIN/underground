@@ -214,6 +214,7 @@ ug_firewall_prod_listeners_check() {
       tcp:22) seen_tcp22=1 ;;
       udp:8377) seen_udp8377=1 ;;
       tcp:443) seen_tcp443=1 ;;
+      tcp:8443) ;;
       *) printf 'external listener refused: %s %s\n' "$kind" "$address" >&2; return 1 ;;
     esac
   done

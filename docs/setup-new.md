@@ -84,7 +84,7 @@ If protection cannot be established (missing or damaged config, `pf` disabled, u
 
 ## Production firewall policy and evidence
 
-The production policy is separate from the coexistence test anchor. Anchor `com.apple/opt-underground-prod` allows only tailnet SSH TCP `22`, Tern UDP `8377` and shared Tailscale Serve HTTPS TCP `443` from and to the Tailscale networks (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), allows loopback-local listeners on any port, and refuses LAN and internet traffic with a catch-all block:
+The production policy is separate from the coexistence test anchor. Anchor `com.apple/opt-underground-prod` allows only tailnet SSH TCP `22`, Tern UDP `8377` and shared Tailscale Serve HTTPS TCP `443` and `8443` from and to the Tailscale networks (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), allows loopback-local listeners on any port, and refuses LAN and internet traffic with a catch-all block:
 
 ```text
 pass in quick on lo0 all
@@ -94,9 +94,12 @@ pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
 pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 8443
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8443
 block return in quick proto tcp from any to any port 22
 block return in quick proto udp from any to any port 8377
 block return in quick proto tcp from any to any port 443
+block return in quick proto tcp from any to any port 8443
 block return in quick all
 ```
 

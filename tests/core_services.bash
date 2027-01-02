@@ -1260,9 +1260,11 @@ t_50_15() {
   sv_fixture
   local owner out rc
   owner=$(id -un)
+  # A fixed test agent name: the runner can itself be the underground account (Mac CI),
+  # and an owner equal to the agent is refused.
   cat >"$SV_T/host.yml" <<YAML
 account:
-  name: underground
+  name: ugtestagent
   owner: $owner
   folder: $SV_ROOT
   login_keys:
@@ -1415,7 +1417,7 @@ JSON
 
 t_50_19() {
   csetup_fixture
-  printf 'account:\n  name: underground\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nproxy_port: 443\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
+  printf 'account:\n  name: ugtestagent\n  owner: %s\n  folder: /opt/underground\n  login_keys:\n    - %s\nsource: https://example.invalid/config.git\nbranch: next\nproxy_port: 443\n' "$CA_USER" "$CA_KEY" >"$CA_CONFIG"
   local rc=0
   ug_config_load "$CA_CONFIG" || rc=$?
   assert_eq 78 "$rc" 'the config parser refuses the shared live port'

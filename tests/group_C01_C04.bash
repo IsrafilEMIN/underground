@@ -427,7 +427,7 @@ t_60_7() {
     esac
   done <<<"$policy"
   total=$idx
-  assert_eq 11 "$total" 'the production policy has eleven rules'
+  assert_eq 14 "$total" 'the production policy has fourteen rules'
   (( pass443_v4 > 0 )) || fail 'the production policy passes tailnet IPv4 to TCP 443'
   (( pass443_v6 > 0 )) || fail 'the production policy passes tailnet IPv6 to TCP 443'
   (( block443 > pass443_v4 && block443 > pass443_v6 )) ||
@@ -562,7 +562,7 @@ t_60_8() {
   [[ -f $conf && ! -L $conf ]] || fail 'the installed production config is a plain file'
   assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
   assert_eq "$expected" "$(<"$conf")" 'the production config holds the exact production rules'
-  assert_eq 11 "$(wc -l <"$conf" | tr -d ' ')" 'the production config has eleven rules'
+  assert_eq 14 "$(wc -l <"$conf" | tr -d ' ')" 'the production config has fourteen rules'
   [[ -f $loader && ! -L $loader ]] || fail 'the installed production loader is a plain file'
   assert_eq 555 "$(ug_mode_of "$loader")" 'the production loader is mode 555'
   text=$(<"$loader")
@@ -834,7 +834,7 @@ t_60_11() {
     esac
   done <<<"$policy"
   total=$idx
-  assert_eq 11 "$total" 'the production policy has eleven rules'
+  assert_eq 14 "$total" 'the production policy has fourteen rules'
   (( pass443_v4 > 0 && pass443_v6 > 0 )) || fail 'the production policy passes tailnet IPv4 and IPv6 to TCP 443'
   (( block443 > pass443_v4 && block443 > pass443_v6 )) ||
     fail 'the TCP 443 block rule follows both tailnet pass rules'

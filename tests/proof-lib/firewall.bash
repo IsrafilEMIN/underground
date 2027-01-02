@@ -9,15 +9,18 @@ pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
 pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 8443
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8443
 block return in quick proto tcp from any to any port 22
 block return in quick proto udp from any to any port 8377
 block return in quick proto tcp from any to any port 443
+block return in quick proto tcp from any to any port 8443
 block return in quick all
 EOF
 }
 
 normalize_rules() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
+  sed 's/port = /port /g; s/[[:space:]]*$//; s/ flags S\/SA keep state$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
 }
 
 contains() {

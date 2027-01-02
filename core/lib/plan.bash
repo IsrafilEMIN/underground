@@ -62,7 +62,7 @@ ug_item_plan() {
     keys) printf 'write %s from the owner public keys\n' "$v" ;;
     sshfile) printf 'write %s (Match User %s, closed by Match all)\n' "$v" "$cfg_name" ;;
     groupmember) printf 'add %s to %s\n' "$v" "$ug_ssh_group" ;;
-    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then printf 'write %s (SSH TCP 22, Tern UDP 8377, HTTPS TCP 443 from and to the tailnet, block the rest)\n' "$v"; else printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port"; fi ;;
+    pfconf) if [[ $v == "$cfg_folder/$ug_prod_conf_name" ]]; then printf 'write %s (SSH TCP 22, Tern UDP 8377, HTTPS TCP 443 and 8443 from and to the tailnet, block the rest)\n' "$v"; else printf 'write %s (UDP %s from and to the tailnet, block the rest)\n' "$v" "$ug_pf_port"; fi ;;
     anchor) if [[ $v == "$ug_prod_anchor" ]]; then printf 'load pf anchor %s and keep it restored by the production loader\n' "$v"; else printf 'load pf anchor %s and keep it restored by the protected loader\n' "$v"; fi ;;
     pfloader) if [[ $v == "$(ug_fw_prod_loader_logical)" ]]; then printf 'install production firewall loader %s (root, mode 555, restores and verifies %s at boot and every 30 s)\n' "$v" "$ug_prod_anchor"; else printf 'install firewall loader %s (root, mode 555, restores and verifies %s at boot and every 30 s)\n' "$v" "$ug_anchor"; fi ;;
     pfdaemon) printf 'install LaunchDaemon %s (root, RunAtLoad, StartInterval 30, bootstrapped and kickstarted in the system domain)\n' "$v" ;;

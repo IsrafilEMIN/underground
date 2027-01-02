@@ -858,9 +858,12 @@ pass in quick inet proto udp from 100.64.0.0/10 to 100.64.0.0/10 port 8377
 pass in quick inet6 proto udp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8377
 pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 443
 pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 443
+pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 8443
+pass in quick inet6 proto tcp from fd7a:115c:a1e0::/48 to fd7a:115c:a1e0::/48 port 8443
 block return in quick proto tcp from any to any port 22
 block return in quick proto udp from any to any port 8377
 block return in quick proto tcp from any to any port 443
+block return in quick proto tcp from any to any port 8443
 block return in quick all
 EOF
 }
@@ -1084,10 +1087,10 @@ t_51_20() {
   /bin/bash "$UG_REPO_ROOT/core/bin/ug-firewall" nonsense >"$policy" 2>"$policy_err" || rc=$?
   assert_eq 64 "$rc" 'the ug-firewall CLI rejects an unknown action'
   assert_eq 'com.apple/opt-underground-prod' "$ug_prod_anchor" 'the production anchor is its own anchor'
-  assert_eq '22 443' "$ug_prod_tcp_ports" 'the production TCP ports are SSH and HTTPS'
+  assert_eq '22 443 8443' "$ug_prod_tcp_ports" 'the production TCP ports are SSH and the two Tailscale Serve HTTPS ports'
   assert_eq '8377' "$ug_prod_udp_ports" 'the production UDP port is Tern'
-  assert_eq '22 8377 443' "$ug_prod_ports" 'the production port list keeps the approved order'
-  assert_eq 'tcp:22 udp:8377 tcp:443' "$ug_prod_rule_services" 'the production services are SSH, Tern and HTTPS'
+  assert_eq '22 8377 443 8443' "$ug_prod_ports" 'the production port list keeps the approved order'
+  assert_eq 'tcp:22 udp:8377 tcp:443 tcp:8443' "$ug_prod_rule_services" 'the production services are SSH, Tern and HTTPS on 443 and 8443'
   assert_eq 'pf-production.conf' "$ug_prod_conf_name" 'the production config has its own name'
   assert_eq 'pf-load-production' "$ug_prod_loader_name" 'the production loader has its own name'
   assert_eq '/opt/underground/pf-load-production' "$(ug_fw_prod_loader_logical)" 'the production loader logical path is separate'
@@ -1108,7 +1111,7 @@ EOF
   [[ -f $conf && ! -L $conf ]] || fail 'the production config is a plain file'
   assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
   assert_eq "$expected" "$(<"$conf")" 'the production config carries the exact approved rules'
-  assert_eq 11 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
+  assert_eq 14 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
   ug_firewall_prod_conf_check || fail 'the production firewall config matches'
   chmod 644 "$conf" || fail 'cannot make the production config writable for checking'
   if ug_firewall_prod_conf_check; then fail 'a writable production config is refused'; fi
@@ -1218,7 +1221,7 @@ t_51_21() {
   local expected want rules_report conf loader parsed input bad rc
   local before_pf before_anchor err=$CA_T/coexist.err
   expected=$(cfw_prod_rules_expected)
-  assert_eq '22 8377 443' "$ug_prod_ports" 'the production port list excludes the test port'
+  assert_eq '22 8377 443 8443' "$ug_prod_ports" 'the production port list excludes the test port'
   cfw_pf_only_prod "$expected"
   conf=$(ug_fw_prod_conf_path)
   loader=$(ug_fw_prod_loader_path)
@@ -1468,7 +1471,7 @@ t_51_23() {
   [[ -f $conf && ! -L $conf ]] || fail 'the installed production config is a plain file'
   assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
   assert_eq "$expected" "$(<"$conf")" 'the production config holds the exact production rules'
-  assert_eq 11 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
+  assert_eq 14 "$(wc -l <"$conf" | tr -d ' ')" 'the production config ends with a newline after every rule'
   [[ -f $loader && ! -L $loader ]] || fail 'the installed production loader is a plain file'
   assert_eq 555 "$(ug_mode_of "$loader")" 'the production loader is mode 555'
   assert_contains 'pf-production.conf' "$(<"$loader")" 'the production loader names its config'

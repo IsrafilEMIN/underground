@@ -4,10 +4,10 @@ ug_live_anchor=com.apple/underground
 ug_pf_port=8378
 ug_live_ports='22 8377 443'
 ug_prod_anchor=com.apple/opt-underground-prod
-ug_prod_tcp_ports='22 443'
+ug_prod_tcp_ports='22 443 8443'
 ug_prod_udp_ports='8377'
-ug_prod_ports='22 8377 443'
-ug_prod_rule_services='tcp:22 udp:8377 tcp:443'
+ug_prod_ports='22 8377 443 8443'
+ug_prod_rule_services='tcp:22 udp:8377 tcp:443 tcp:8443'
 ug_prod_conf_name=pf-production.conf
 ug_prod_loader_name=pf-load-production
 ug_fw_loader_label=underground.firewall
@@ -79,7 +79,7 @@ ug_pf_anchor_rules() {
   all=$(ug_pf_anchors) || return 1
   ! grep -qxF -- "$1" <<<"$all"
 }
-ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
+ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ flags S\/SA keep state$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
 ug_pf_rules_cover() {
   printf '%s\n' "$1" | awk -v p="$2" '{ line=$0; while (match(line, /port [=]*[ ]*[0-9]+(:[0-9]+)?/)) { s=substr(line,RSTART,RLENGTH); sub(/^port [=]*[ ]*/,"",s); if (s ~ /:/) { split(s,a,":"); if (p>=a[1] && p<=a[2]) f=1 } else if (s==p) f=1; line=substr(line,RSTART+RLENGTH) } } END { exit !f }'
 }
