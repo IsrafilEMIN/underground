@@ -165,6 +165,21 @@ cl_ssh_count() {
   /usr/bin/ruby -e 'puts(File.exist?(ARGV[0]) ? File.readlines(ARGV[0]).size : 0)' "$CL_T/ssh.log"
 }
 
+# A socket path may hold at most 104 bytes, so agent sockets live in a short folder that the case removes.
+cl_short_dir() {
+  CL_SHORT=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$CL_SHORT")
+}
+
+# A real listening socket in a private folder, like the key agent that launchd makes.
+cl_agent_socket() {
+  mkdir -p "$1" && chmod 700 "$1" || fail 'cannot make the agent folder'
+  /usr/bin/ruby -rsocket -e 's = UNIXServer.new(ARGV[0]); Thread.new { sleep 120; exit }; loop { s.accept.close }' "$1/Listeners" >/dev/null 2>&1 &
+  local i
+  for ((i = 0; i < 100; i++)); do [[ -S $1/Listeners ]] && return 0; sleep 0.05; done
+  fail 'the agent socket did not appear'
+}
+
 cl_last_ssh() {
   /usr/bin/ruby -e 'puts(File.readlines(ARGV[0]).last.to_s.chomp)' "$CL_T/ssh.log"
 }
@@ -237,7 +252,9 @@ t_43_1() {
 
 t_43_2() {
   cl_fixture
-  export SSH_AUTH_SOCK=/tmp/not-a-socket SSH_AGENT_PID=12345
+  cl_short_dir
+  cl_agent_socket "$CL_SHORT/agent"
+  export SSH_AUTH_SOCK=$CL_SHORT/agent/Listeners SSH_AGENT_PID=12345
   local new last envs
   new=$(cl_map '.config/app' "$CL_STORE/current/home/app")
   cl_apply "$CL_CFG" '{}' "$new" 0
@@ -754,4 +771,26 @@ t_43_18() {
       abort "failed to publish" unless File.readlink(current) == "candidate" && !File.symlink?(tmp)
     end
   ' || fail 'atomic link replacement must clean only its own failed staging link'
+}
+
+t_43_20() {
+  cl_short_dir
+  local d=$CL_SHORT out
+  cl_agent_socket "$d/launchd.good"
+  cl_agent_socket "$d/launchd.open" && chmod 755 "$d/launchd.open"
+  mkdir -p "$d/launchd.file" && chmod 700 "$d/launchd.file" && : >"$d/launchd.file/Listeners"
+  mkdir -p "$d/launchd.link" && chmod 700 "$d/launchd.link" && ln -s "$d/launchd.good/Listeners" "$d/launchd.link/Listeners"
+  out=$(env -u SSH_AUTH_SOCK /usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rlinks -e '
+    l = UG::Links; d = ARGV[0]
+    puts l.agent_socket(Process.uid, "#{d}/launchd.*/Listeners")
+    puts %w[good open file link].map { |n| l.own_socket?("#{d}/launchd.#{n}/Listeners", Process.uid) }.join(" ")
+    puts l.own_socket?("#{d}/launchd.good/Listeners", Process.uid + 1)
+    puts l.agent_socket(Process.uid, "#{d}/none.*/Listeners").inspect
+    ENV["SSH_AUTH_SOCK"] = "#{d}/launchd.open/Listeners"
+    puts l.agent_socket(Process.uid, "#{d}/launchd.good/Listeners")' "$d") || fail "the lookup crashed: $out"
+  assert_eq "$d/launchd.good/Listeners
+true false false false
+false
+nil
+$d/launchd.good/Listeners" "$out" 'only a socket of this account in a private folder is the key agent'
 }

@@ -3128,3 +3128,26 @@ t_76_7() {
   sv_runner_run "$base"',"env":{"TMPDIR":"'"$SV_AGENT_HOME"'"}}]' ask
   assert_eq "$SV_AGENT_HOME" "$(<"$SV_T/run.out")" 'the temp folder from services.yml wins'
 }
+
+t_76_8() {
+  sv_runner_fixture
+  local short agent
+  short=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$short")
+  agent=$short/launchd.x
+  mkdir -p "$agent" && chmod 700 "$agent" || fail 'cannot make the agent folder'
+  /usr/bin/ruby -rsocket -e 's = UNIXServer.new(ARGV[0]); Thread.new { sleep 120; exit }; loop { s.accept.close }' "$agent/Listeners" >/dev/null 2>&1 &
+  local i
+  for ((i = 0; i < 100; i++)); do [[ -S $agent/Listeners ]] && break; sleep 0.05; done
+  printf '\nUG::Links.send(:remove_const, :AGENT_SOCKETS)\nUG::Links.const_set(:AGENT_SOCKETS, "%s/launchd.*/Listeners")\n' "$short" >>"$SV_CORE/lib/links.rb" ||
+    fail 'cannot point the core at the test agent'
+  printf '#!/bin/sh\nprintf "%%s" "${SSH_AUTH_SOCK:-none}"\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local svc='[{"name":"own","as":"%s","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'$SV_ROOT/prog.sh'"],"paths":[],"enabled":true,"held":false}]'
+  SV_AS=owner sv_runner_run "$(printf "$svc" owner)" own
+  assert_eq 0 "$SV_RUN_RC" "the owner service runs ($(<"$SV_T/run.err"))"
+  assert_eq "$agent/Listeners" "$(<"$SV_T/run.out")" 'an owner service gets the key agent of the login session'
+  SV_AS=agent sv_runner_run "$(printf "$svc" agent)" own
+  assert_eq 0 "$SV_RUN_RC" "the agent service runs ($(<"$SV_T/run.err"))"
+  assert_eq none "$(<"$SV_T/run.out")" 'an agent service never gets the key agent of the owner'
+}

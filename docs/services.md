@@ -47,6 +47,10 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `secret_env` | Optional map of at most 100 environment variables to opaque host secret grant key names; see below. |
 | `sandbox` | For `as: agent` only. Default `true`. `false` runs the service plainly as the agent account; see below. |
 
+### Owner services and the key agent
+
+launchd starts owner services without the key agent of the login session, and the address of that agent changes at every restart. `ug-run` gives an `as: owner` service `SSH_AUTH_SOCK` for that agent (see [links](links.md)), unless the service sets it in `env`. So a service can log in with a key that has a passphrase, while the agent holds the key. After a restart the agent is empty until the owner unlocks the key once, for example with `ssh-add ~/.ssh/id_ed25519`. An agent service never gets it.
+
 ### Agent service sandbox
 
 The separate account is the wall: an agent service cannot open the owner's home, and the firewall rules for incoming connections apply to it. Inside that account there are two kinds of service:

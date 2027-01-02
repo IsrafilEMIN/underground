@@ -2052,6 +2052,10 @@ module UG
           end
         end
         env = env.merge(secret_environment(entry))
+        if entry['as'] == 'owner' && !env.key?('SSH_AUTH_SOCK')
+          sock = Links.agent_socket
+          env['SSH_AUTH_SOCK'] = sock if sock
+        end
         env = env.merge(confine['env']) if confine
         check_launch_code_search!(entry, argv, env, home)
         pending = record_intent(entry, home, started, decision ? decision['updates'] : nil)
