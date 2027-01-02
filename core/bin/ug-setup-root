@@ -1,6 +1,6 @@
 #!/bin/bash
 set -uo pipefail
-if [[ $# -ne 2 ]]; then printf 'usage: ug-setup-root DIR install|prove|remove|remove-sync|repair-firewall-loader\n' >&2; exit 64; fi
+if [[ $# -ne 2 ]]; then printf 'usage: ug-setup-root DIR install|prove|remove|remove-sync|repair-firewall-loader|firewall-production\n' >&2; exit 64; fi
 dir=$1; mode=$2
 if [[ $(id -u) -ne 0 ]]; then
   printf 'ug-setup: refused by a rule: ug-setup-root must run as root; run core/bin/ug-setup as the owner\n' >&2
