@@ -382,6 +382,286 @@ ug_root_repair_firewall_loader() {
   printf 'repaired firewall loader: %s\nPASS\n' "${missing[*]}"
   return 0
 }
+ug_fw_conv_refusal() {
+  local detail=$1 action=${2:-}
+  if [[ -n $action ]]; then
+    printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$detail" "$action" >&2
+  else
+    printf 'ug-setup: %s: %s; %s\n' "$ug_what_unsafe" "$detail" "$ug_todo_unsafe" >&2
+  fi
+  printf 'FAIL firewall-production\n'
+  return "$ug_exit_unsafe"
+}
+ug_conv_test_stopped=0; ug_conv_test_cleared=0; ug_conv_prod_anchor=0
+ug_conv_created_conf=0; ug_conv_created_loader=0; ug_conv_created_daemon=0
+ug_conv_record_committed=0; ug_conv_empty_live=0
+ug_fw_conv_rollback() {
+  local ok=1 test_plist
+  if (( ug_conv_test_cleared )); then
+    if ug_firewall_load_for coexistence; then
+      ug_conv_test_cleared=0
+    else
+      printf 'takeback: cannot restore test firewall anchor %s\n' "$ug_anchor" >&2
+      ok=0
+    fi
+  fi
+  if (( ug_conv_test_stopped )); then
+    if launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1; then
+      if ug_firewall_loaded_check_for coexistence; then
+        ug_conv_test_stopped=0
+      else
+        printf 'takeback: the loaded test firewall LaunchDaemon does not match\n' >&2
+        ok=0
+      fi
+    else
+      test_plist=$(ug_fw_daemon_path)
+      if launchctl bootstrap system "$test_plist" >/dev/null 2>&1 &&
+        launchctl print "system/$ug_fw_loader_label" >/dev/null 2>&1 &&
+        ug_firewall_loaded_check_for coexistence; then
+        ug_conv_test_stopped=0
+      else
+        printf 'takeback: cannot restore test firewall LaunchDaemon %s\n' "$ug_fw_loader_label" >&2
+        ok=0
+      fi
+    fi
+  fi
+  if (( ok )); then
+    if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+      if ! ug_firewall_loaded_check_for production; then
+        printf 'takeback: the loaded production LaunchDaemon does not match\n' >&2
+        ok=0
+      elif ! launchctl bootout "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+        printf 'takeback: cannot unload LaunchDaemon %s\n' "$ug_fw_prod_daemon_label" >&2
+        ok=0
+      elif launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+        printf 'takeback: LaunchDaemon %s is still loaded after bootout\n' "$ug_fw_prod_daemon_label" >&2
+        ok=0
+      fi
+    fi
+  fi
+  if (( ok )) && (( ug_conv_prod_anchor )); then
+    if ug_firewall_clear_for production; then ug_conv_prod_anchor=0
+    else printf 'takeback: cannot clear production firewall anchor %s\n' "$ug_prod_anchor" >&2; ok=0
+    fi
+  fi
+  if (( ok )); then
+    if (( ug_conv_created_loader )); then ug_rm_exact "$(ug_fw_prod_loader_path)" || ok=0; (( ok )) && ug_conv_created_loader=0; fi
+    if (( ok )) && (( ug_conv_created_daemon )); then ug_rm_exact "$(ug_fw_prod_daemon_path)" || ok=0; (( ok )) && ug_conv_created_daemon=0; fi
+    if (( ok )) && (( ug_conv_created_conf )); then ug_rm_exact "$(ug_fw_prod_conf_path)" || ok=0; (( ok )) && ug_conv_created_conf=0; fi
+  fi
+  if (( ok )); then
+    printf 'taken back: production firewall; test firewall restored\n'
+    return 0
+  fi
+  printf 'takeback: cannot restore the full test firewall; production protection was kept\n' >&2
+  return 1
+}
+ug_fw_conv_signal() {
+  local sig=$1 code=$2
+  trap '' INT TERM HUP
+  printf '\nug-setup: stopped by %s\n' "$sig" >&2
+  if (( ug_conv_record_committed )); then
+    printf 'ug-setup: production firewall is active and recorded\n' >&2
+  else
+    ug_fw_conv_rollback || true
+  fi
+  printf 'FAIL firewall-production\n'
+  exit "$code"
+}
+ug_fw_conv_record_commit() {
+  local line kind inserted=0
+  local -a prod out old
+  prod=("pfconf $cfg_folder/$ug_prod_conf_name" "anchor $ug_prod_anchor" "pfloader $(ug_fw_prod_loader_logical)" "pfdaemon $(ug_fw_prod_daemon_logical)")
+  out=(); old=(${ug_record_all[@]+"${ug_record_all[@]}"})
+  for line in "${prod[@]}"; do ug_record_valid "$line" || return 1; done
+  for line in ${ug_record_all[@]+"${ug_record_all[@]}"}; do
+    kind=${line%% *}
+    case $kind in
+      pfconf|anchor|pfloader|pfdaemon)
+        if (( inserted == 0 )); then out+=("${prod[@]}"); inserted=1; fi
+        continue ;;
+    esac
+    out+=("$line")
+  done
+  (( inserted )) || out+=("${prod[@]}")
+  ug_record_all=(${out[@]+"${out[@]}"})
+  if ! ug_record_write; then ug_record_all=(${old[@]+"${old[@]}"}); return 1; fi
+  return 0
+}
+ug_fw_conv_remove_test_files() {
+  ug_firewall_check_conf && ug_firewall_loader_check && ug_firewall_daemon_check || return 1
+  ug_rm_exact "$(ug_pf_conf_path)" || return 1
+  ug_rm_exact "$(ug_fw_loader_path)" || return 1
+  ug_rm_exact "$(ug_fw_daemon_path)" || return 1
+  [[ ! -e $(ug_pf_conf_path) && ! -L $(ug_pf_conf_path) ]] || return 1
+  [[ ! -e $(ug_fw_loader_path) && ! -L $(ug_fw_loader_path) ]] || return 1
+  [[ ! -e $(ug_fw_daemon_path) && ! -L $(ug_fw_daemon_path) ]] || return 1
+  return 0
+}
+ug_root_firewall_production() {
+  local line kind status=0 boot_error live_rules prod_rules anchors='' conflict=''
+  local test_count=0 prod_count=0 uid='' owner_home_dscl='' act_rc=0 gate_rc=0
+  local -a test_lines prod_lines saved_record
+  ug_root_start || return 1
+  ug_conv_test_stopped=0; ug_conv_test_cleared=0; ug_conv_prod_anchor=0
+  ug_conv_created_conf=0; ug_conv_created_loader=0; ug_conv_created_daemon=0
+  ug_conv_record_committed=0; ug_conv_empty_live=0
+  ug_record_all=(); ug_record_error=''; ug_record_present=0; ug_made=(); ug_prove=0
+  [[ -e $(ug_record_path) || -L $(ug_record_path) ]] || { ug_fw_conv_refusal "account is not installed at $cfg_folder" "run ug-setup once first"; return $?; }
+  ug_record_load || { ug_fw_conv_refusal "$ug_record_error" "repair the record first"; return $?; }
+  ug_record_present=1
+  [[ -d $(ug_folder_path) && ! -L $(ug_folder_path) ]] || { ug_fw_conv_refusal "folder $cfg_folder is not a plain folder" "restore the account folder first; nothing was changed"; return $?; }
+  ug_record_has "folder $cfg_folder" || { ug_fw_conv_refusal "record does not name folder $cfg_folder" "use the matching host.yml; nothing was changed"; return $?; }
+  ug_user_exists "$cfg_name" || { ug_fw_conv_refusal "user $cfg_name is missing from the installed account" "restore the account user first; nothing was changed"; return $?; }
+  uid=$(ug_user_uid "$cfg_name") || uid=''
+  [[ $uid =~ ^[0-9]+$ ]] && ug_record_has "user $cfg_name $uid" || { ug_fw_conv_refusal "user $cfg_name does not match the record or config" "use the matching host.yml; nothing was changed"; return $?; }
+  owner_home_dscl=$(ug_user_attr "$cfg_owner" NFSHomeDirectory) || owner_home_dscl=''
+  [[ $owner_home_dscl == "$cfg_owner_home" ]] || { ug_fw_conv_refusal "owner home $owner_home_dscl does not match config $cfg_owner_home" "use the matching host.yml; nothing was changed"; return $?; }
+  for kind in home keys sshfile groupmember; do
+    ug_record_value "$kind" >/dev/null 2>&1 || { ug_fw_conv_refusal "record does not name the installed account item $kind" "use the matching host.yml; nothing was changed"; return $?; }
+  done
+  ug_pf_status || status=$?
+  if (( status == 1 )); then ug_fw_conv_refusal "pf is disabled; the firewall is off, so production cannot be activated" "enable pf first; nothing was changed"; return $?; fi
+  if (( status != 0 )); then ug_fw_conv_refusal "cannot read pf status" "check pfctl and retry; nothing was changed"; return $?; fi
+  anchors=$(ug_pf_anchors) || { ug_fw_conv_refusal "cannot read pf anchors" "check pfctl and retry; nothing was changed"; return $?; }
+  live_rules=$(ug_pf_anchor_rules "$ug_live_anchor") || { ug_fw_conv_refusal "cannot read anchor $ug_live_anchor" "check pfctl and retry; nothing was changed"; return $?; }
+  live_rules=$(printf '%s\n' "$live_rules" | sed '/^[[:space:]]*$/d')
+  if [[ -n $live_rules ]]; then
+    ug_fw_conv_refusal "live anchor $ug_live_anchor still holds rules" "stop com.underground.agent-pf and flush it first: sudo launchctl bootout system/com.underground.agent-pf && sudo pfctl -a $ug_live_anchor -F rules; then run ug-setup --config <host.yml> --firewall-production again"
+    return $?
+  fi
+  if printf '%s\n' "$anchors" | grep -qxF -- "$ug_live_anchor"; then ug_conv_empty_live=1; else ug_conv_empty_live=0; fi
+  test_lines=("pfconf $cfg_folder/pf.conf" "anchor $ug_anchor" "pfloader $(ug_fw_loader_logical)" "pfdaemon $(ug_fw_daemon_logical)")
+  prod_lines=("pfconf $cfg_folder/$ug_prod_conf_name" "anchor $ug_prod_anchor" "pfloader $(ug_fw_prod_loader_logical)" "pfdaemon $(ug_fw_prod_daemon_logical)")
+  for line in "${test_lines[@]}"; do if ug_record_has "$line"; then test_count=$((test_count + 1)); fi; done
+  for line in "${prod_lines[@]}"; do if ug_record_has "$line"; then prod_count=$((prod_count + 1)); fi; done
+  if (( prod_count == 4 && test_count == 0 )); then
+    ug_firewall_prod_conf_check || { ug_fw_conv_refusal "production firewall config $(ug_fw_prod_conf_logical) does not match the protected rules" "restore the production firewall config first; nothing was changed"; return $?; }
+    ug_firewall_prod_loader_check || { ug_fw_conv_refusal "production firewall loader $(ug_fw_prod_loader_logical) does not match the protected template" "restore the production firewall loader first; nothing was changed"; return $?; }
+    ug_firewall_prod_daemon_check || { ug_fw_conv_refusal "production firewall LaunchDaemon $(ug_fw_prod_daemon_logical) does not match the protected plist" "restore the production firewall LaunchDaemon first; nothing was changed"; return $?; }
+    ug_firewall_prod_loaded_check || { ug_fw_conv_refusal "LaunchDaemon $ug_fw_prod_daemon_label is not loaded or does not match the protected firewall loader and plist" "restore the production firewall daemon first; nothing was changed"; return $?; }
+    boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_prod_daemon_label") || { ug_fw_conv_refusal "${boot_error:-LaunchDaemon $ug_fw_prod_daemon_label enablement is unreadable}" "fix LaunchDaemon enablement first; nothing was changed"; return $?; }
+    if ! conflict=$(ug_firewall_prod_coexist_check 2>&1); then
+      ug_fw_conv_refusal "production firewall anchor conflict: ${conflict:-unknown}" "remove the conflicting anchor first; nothing was changed"; return $?
+    fi
+    ug_firewall_prod_verify_rules || { ug_fw_conv_refusal "production firewall anchor $ug_prod_anchor does not match the protected rules" "restore the production firewall anchor first; nothing was changed"; return $?; }
+    printf 'firewall is already production; nothing was changed\nPASS\n'
+    return 0
+  fi
+  if (( test_count != 4 || prod_count != 0 )); then
+    ug_fw_conv_refusal "record firewall lines are not a complete coexistence or production policy" "repair the firewall record first; nothing was changed"; return $?
+  fi
+  ug_firewall_check_conf || { ug_fw_conv_refusal "test firewall config $cfg_folder/pf.conf does not match the protected test rules" "restore the test firewall files first; nothing was changed"; return $?; }
+  ug_firewall_loader_check || { ug_fw_conv_refusal "test firewall loader $cfg_folder/pf-load does not match the protected template" "restore the test firewall files first; nothing was changed"; return $?; }
+  ug_firewall_daemon_check || { ug_fw_conv_refusal "test firewall LaunchDaemon /Library/LaunchDaemons/underground.firewall.plist does not match the protected plist" "restore the test firewall files first; nothing was changed"; return $?; }
+  ug_firewall_verify || { ug_fw_conv_refusal "test firewall anchor $ug_anchor does not match the installed rules" "restore the test firewall anchor first; nothing was changed"; return $?; }
+  ug_firewall_loaded_check || { ug_fw_conv_refusal "LaunchDaemon $ug_fw_loader_label is not loaded or does not match the protected firewall loader and plist" "restore the test firewall daemon first; nothing was changed"; return $?; }
+  boot_error=$(ug_firewall_system_daemon_boot_check "$ug_fw_loader_label") || { ug_fw_conv_refusal "${boot_error:-LaunchDaemon $ug_fw_loader_label enablement is unreadable}" "fix test LaunchDaemon enablement first; nothing was changed"; return $?; }
+  if [[ -e $(ug_fw_prod_conf_path) || -L $(ug_fw_prod_conf_path) ]]; then
+    ug_firewall_prod_conf_check || { ug_fw_conv_refusal "production firewall config $(ug_fw_prod_conf_logical) exists but does not match the protected rules" "remove or restore it first; nothing was changed"; return $?; }
+  fi
+  if [[ -e $(ug_fw_prod_loader_path) || -L $(ug_fw_prod_loader_path) ]]; then
+    ug_firewall_prod_loader_check || { ug_fw_conv_refusal "production firewall loader $(ug_fw_prod_loader_logical) exists but does not match the protected template" "remove or restore it first; nothing was changed"; return $?; }
+  fi
+  if [[ -e $(ug_fw_prod_daemon_path) || -L $(ug_fw_prod_daemon_path) ]]; then
+    ug_firewall_prod_daemon_check || { ug_fw_conv_refusal "production firewall LaunchDaemon $(ug_fw_prod_daemon_logical) exists but does not match the protected plist" "remove or restore it first; nothing was changed"; return $?; }
+  fi
+  if launchctl print "system/$ug_fw_prod_daemon_label" >/dev/null 2>&1; then
+    ug_fw_conv_refusal "LaunchDaemon $ug_fw_prod_daemon_label is loaded while the test firewall policy is recorded" "boot it out or finish the conversion first; nothing was changed"; return $?
+  fi
+  prod_rules=$(ug_pf_anchor_rules "$ug_prod_anchor") || { ug_fw_conv_refusal "cannot read anchor $ug_prod_anchor" "check pfctl and retry; nothing was changed"; return $?; }
+  prod_rules=$(printf '%s\n' "$prod_rules" | sed '/^[[:space:]]*$/d')
+  if [[ -n $prod_rules ]]; then
+    ug_firewall_prod_verify_rules || { ug_fw_conv_refusal "production firewall anchor $ug_prod_anchor holds different rules" "remove or restore the production anchor first; nothing was changed"; return $?; }
+  fi
+  trap 'ug_fw_conv_signal INT 130' INT
+  trap 'ug_fw_conv_signal TERM 143' TERM
+  trap 'ug_fw_conv_signal HUP 143' HUP
+  if (( ug_conv_empty_live )); then
+    if ! ug_firewall_empty_load "$ug_live_anchor"; then
+      trap - INT TERM HUP
+      ug_fw_conv_refusal "empty live anchor $ug_live_anchor cannot be cleared" "stop com.underground.agent-pf first; nothing was changed"; return $?
+    fi
+  fi
+  [[ -e $(ug_fw_prod_conf_path) || -L $(ug_fw_prod_conf_path) ]] || ug_conv_created_conf=1
+  [[ -e $(ug_fw_prod_loader_path) || -L $(ug_fw_prod_loader_path) ]] || ug_conv_created_loader=1
+  [[ -e $(ug_fw_prod_daemon_path) || -L $(ug_fw_prod_daemon_path) ]] || ug_conv_created_daemon=1
+  if (( ug_conv_created_conf )); then
+    if ! ug_firewall_prod_conf_write; then
+      ug_fw_conv_rollback || true
+      ug_fw_conv_refusal "cannot write production firewall config $(ug_fw_prod_conf_logical)" "the test firewall is in place; check the folder and retry"
+      return $?
+    fi
+  fi
+  if (( ug_conv_created_loader )); then
+    if ! ug_firewall_prod_loader_write; then
+      ug_fw_conv_rollback || true
+      ug_fw_conv_refusal "cannot write production firewall loader $(ug_fw_prod_loader_logical)" "the test firewall is in place; check the folder and retry"
+      return $?
+    fi
+  fi
+  if (( ug_conv_created_daemon )); then
+    if ! ug_firewall_daemon_write_for production; then
+      ug_fw_conv_rollback || true
+      ug_fw_conv_refusal "cannot write production firewall LaunchDaemon plist" "the test firewall is in place; check /Library/LaunchDaemons and retry"
+      return $?
+    fi
+  fi
+  if [[ -z $prod_rules ]]; then
+    ug_conv_prod_anchor=1
+    if ! ug_firewall_load_for production; then
+      ug_fw_conv_rollback || true
+      ug_fw_conv_refusal "cannot load production firewall anchor $ug_prod_anchor" "the test firewall is in place; fix pfctl and retry"
+      return $?
+    fi
+  fi
+  ug_conv_test_stopped=1
+  if ! ug_firewall_daemon_stop_for coexistence; then
+    ug_fw_conv_rollback || true
+    ug_fw_conv_refusal "cannot stop the test firewall daemon $ug_fw_loader_label" "the test firewall is in place; fix launchd and retry"
+    return $?
+  fi
+  ug_conv_test_cleared=1
+  if ! ug_firewall_clear_for coexistence; then
+    ug_fw_conv_rollback || true
+    ug_fw_conv_refusal "cannot clear the test firewall anchor $ug_anchor" "the test firewall is in place; fix pfctl and retry"
+    return $?
+  fi
+  ug_firewall_activate production || act_rc=$?
+  if (( act_rc != 0 )); then
+    ug_fw_conv_rollback || true
+    printf 'FAIL firewall-production\n'
+    return "$act_rc"
+  fi
+  ug_firewall_start_check_for production || gate_rc=$?
+  if (( gate_rc != 0 )); then
+    ug_fw_conv_rollback || true
+    printf 'FAIL firewall-production\n'
+    return "$gate_rc"
+  fi
+  saved_record=(${ug_record_all[@]+"${ug_record_all[@]}"})
+  if ! ug_fw_conv_record_commit; then
+    ug_record_all=(${saved_record[@]+"${saved_record[@]}"})
+    ug_fw_conv_rollback || true
+    ug_fw_conv_refusal "cannot write the account record for the production firewall" "the test firewall is in place; fix $cfg_folder/record and retry"
+    return $?
+  fi
+  ug_conv_record_committed=1
+  if ! ug_fw_conv_remove_test_files; then
+    trap - INT TERM HUP
+    printf 'ug-setup: %s: production firewall is active and recorded but the test firewall files could not be removed cleanly; %s\n' "$ug_what_unsafe" "remove the remaining test firewall files in $cfg_folder and /Library/LaunchDaemons by hand" >&2
+    printf 'FAIL firewall-production\n'
+    return "$ug_exit_unsafe"
+  fi
+  if ! ug_firewall_start_check; then
+    trap - INT TERM HUP
+    printf 'FAIL firewall-production\n'
+    return "$ug_exit_unsafe"
+  fi
+  trap - INT TERM HUP
+  printf 'firewall converted to production\nPASS\n'
+  return 0
+}
 # The root part holds the lock on open file 9 until it ends, also when the terminal of the owner is gone.
 # Only root can write in this folder; mode 600 keeps other users from taking the lock.
 ug_root_lock() {
@@ -393,13 +673,14 @@ ug_root_lock() {
   printf 'FAIL lock\n'; ug_stop ug-setup busy 'another ug-setup run is still active; nothing was changed'
 }
 ug_root_main() {
-  case ${1:-} in install|prove|remove|remove-sync|repair-firewall-loader) ug_root_lock ;; esac
+  case ${1:-} in install|prove|remove|remove-sync|repair-firewall-loader|firewall-production) ug_root_lock ;; esac
   case ${1:-} in
     install) ug_root_install 0 ;;
     prove) ug_root_install 1 ;;
     remove) ug_root_remove ;;
     remove-sync) ug_sync_root_remove_sync ;;
     repair-firewall-loader) ug_root_repair_firewall_loader ;;
-    *) printf 'usage: ug-setup-root DIR install|prove|remove|remove-sync|repair-firewall-loader\n' >&2; return 64 ;;
+    firewall-production) ug_root_firewall_production ;;
+    *) printf 'usage: ug-setup-root DIR install|prove|remove|remove-sync|repair-firewall-loader|firewall-production\n' >&2; return 64 ;;
   esac
 }
