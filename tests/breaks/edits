@@ -3149,8 +3149,8 @@
 +  if [[ $policy != coexistence ]] && ! ug_firewall_boot_files "$policy"; then
 
 @ 51.14 core/bin/ug-setup
--    --check|--remove|--prove|--remove-sync|--repair-firewall-loader) [[ -z $action ]] || usage; action=${1#--}; shift ;;
-+    --check|--remove|--prove|--remove-sync|--repair-firewall-loader) [[ -z $action || $action == repair-firewall-loader || ${1#--} == repair-firewall-loader ]] || usage; action=${1#--}; shift ;;
+-    --check|--remove|--prove|--remove-sync|--repair-firewall-loader|--firewall-production) [[ -z $action ]] || usage; action=${1#--}; shift ;;
++    --check|--remove|--prove|--remove-sync|--repair-firewall-loader|--firewall-production) [[ -z $action || $action == repair-firewall-loader || ${1#--} == repair-firewall-loader ]] || usage; action=${1#--}; shift ;;
 
 @ 51.15 core/lib/root.bash
 -  for label in "$ug_fw_prod_daemon_label" "$ug_fw_loader_label"; do
@@ -6057,3 +6057,27 @@
 @ 76.11 core/lib/services.rb
 -        key = Services.missing_agent_key(keys, sock) if sock && Services.reload_agent(sock)
 +        key = key if sock && Services.reload_agent(sock)
+
+@ 51.33 core/lib/root.bash
+-  ug_rm_exact "$(ug_fw_loader_path)" || return 1
++  :
+
+@ 51.34 core/lib/root.bash
+-  if (( prod_count == 4 && test_count == 0 )); then
++  if (( prod_count == 5 && test_count == 0 )); then
+
+@ 51.35 core/lib/root.bash
+-  if [[ -n $live_rules ]]; then
++  if false; then
+
+@ 51.36 core/lib/root.bash
+-  ug_firewall_loader_check || { ug_fw_conv_refusal "test firewall loader $cfg_folder/pf-load does not match the protected template" "restore the test firewall files first; nothing was changed"; return $?; }
++  ug_firewall_loader_check || true
+
+@ 51.37 core/lib/root.bash
+-    if ug_firewall_load_for coexistence; then
++    if true; then
+
+@ 51.38 core/lib/firewall.bash
+-  if [[ $(ug_firewall_policy_mode 2>/dev/null) == production ]]; then
++  if false; then

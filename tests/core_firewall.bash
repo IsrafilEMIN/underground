@@ -2079,6 +2079,279 @@ RUBY
   if grep -qvxF 'print system/underground.firewall' "$CA_ST/fw_print_calls"; then fail 'the matcher used an unexpected launchctl request'; fi
 }
 
+cfw_conv_install_sync() {
+  csetup_fixture
+  csetup_install_account
+  csetup_install_sync
+}
+
+cfw_conv_assert_refusal() {
+  local needle=$1 what=$2 before_record before_tree before_pf before_launch
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root firewall-production
+  assert_eq 77 "$CA_RC" "$what exits unsafe"
+  assert_eq 'FAIL firewall-production' "$(tail -n 1 "$CA_OUT")" "$what ends with FAIL firewall-production"
+  assert_contains "$needle" "$(<"$CA_ERR")" "$what names $needle"
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" "$what leaves the record unchanged"
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" "$what leaves the installation folder unchanged"
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" "$what leaves pf unchanged"
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail "$what touches no launchd job"; fi
+}
+
+cfw_conv_assert_test_policy() {
+  local what=$1 before_record=$2 before_tree=$3 before_pf=$4 before_anchor=$5 test_conf=$CA_FS/opt/underground/pf.conf test_loader=$CA_FS/opt/underground/pf-load test_plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" "$what keeps the test record"
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" "$what keeps the test installation folder"
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" "$what keeps pf on the test policy"
+  assert_eq "$before_anchor" "$(cfw_named_anchor_rules com.apple/opt-underground)" "$what keeps the test anchor rules"
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground-prod)" "$what leaves no production anchor"
+  [[ -f $test_conf && -f $test_loader && -f $test_plist ]] || fail "$what keeps the test firewall files"
+  [[ -e $CA_ST/firewall_loaded ]] || fail "$what keeps the test firewall daemon loaded"
+  [[ ! -e $CA_ST/firewall_prod_loaded ]] || fail "$what leaves no production daemon loaded"
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production ]] || fail "$what leaves no production files"
+  [[ ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail "$what leaves no production plist"
+}
+
+t_51_33() {
+  cfw_conv_install_sync
+  cfw_pf_drop com.apple/underground
+  local rc=0 out=$CA_T/conv33.out err=$CA_T/conv33.err
+  local sync_plist=$CA_FS$CA_HOME/Library/LaunchAgents/underground.sources.plist
+  local tools_plist=$CA_FS/Library/LaunchDaemons/underground.tools.plist host=$CA_FS/opt/underground/owner/host.yml
+  local sync_sum tools_sum host_sum before_record before_launch rec sync_line tools_line line
+  [[ -f $sync_plist && -f $tools_plist && -f $host ]] || fail 'the sync fixture installs its host and plists'
+  sync_sum=$(ug_hash_file "$sync_plist") || fail 'cannot hash the sync plist'
+  tools_sum=$(ug_hash_file "$tools_plist") || fail 'cannot hash the tools plist'
+  host_sum=$(ug_hash_file "$host") || fail 'cannot hash host.yml'
+  ca_cli --config "$CS_SYNC" --firewall-production --check >"$out" 2>"$err" || rc=$?
+  assert_eq 64 "$rc" 'firewall-production combined with check exits usage'
+  rc=0
+  ca_cli --config "$CS_SYNC" --firewall-production --firewall-production >"$out" 2>"$err" || rc=$?
+  assert_eq 64 "$rc" 'a repeated firewall-production flag exits usage'
+  local sbin=$CA_T/conv33-sudo-bin tree=$CA_T/conv33-cli
+  mkdir -p "$sbin" "$tree" || fail 'cannot make the conversion CLI fixture'
+  cat >"$sbin/sudo" <<'SH'
+#!/bin/bash
+printf '%s\n' "$@" >"$CA_STATE/sudo.args"
+cat >"$CA_STATE/stdin.tar"
+printf 'PASS\n'
+exit 0
+SH
+  chmod +x "$sbin/sudo" || fail 'cannot make the conversion sudo stand-in executable'
+  ca_cli_copy "$tree/core" "$sbin:$CA_B"
+  rc=0
+  PATH="$sbin:$CA_B:/usr/bin:/bin:/usr/sbin:/sbin" "$tree/core/bin/ug-setup" --config "$CS_SYNC" --firewall-production >"$out" 2>"$err" || rc=$?
+  assert_eq 0 "$rc" "firewall-production reaches the root part through sudo ($(<"$err"))"
+  assert_eq 'firewall-production' "$(tail -n 1 "$CA_ST/sudo.args")" 'the root part gets firewall-production'
+  assert_contains 'PASS' "$(<"$out")" 'the conversion CLI prints the root result'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  assert_contains 'pfconf /opt/underground/pf.conf' "$before_record" 'the fixture starts with the test firewall record'
+  sync_line=$(printf '%s\n' "$before_record" | awk '$1 == "syncagent" { print; exit }')
+  tools_line=$(printf '%s\n' "$before_record" | awk '$1 == "toolsdaemon" { print; exit }')
+  [[ -n $sync_line && -n $tools_line ]] || fail 'the sync fixture records its sync and tools jobs'
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "the firewall production conversion succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the conversion ends PASS'
+  assert_contains 'firewall converted to production' "$(<"$CA_OUT")" 'the conversion prints its result'
+  local expected conf loader plist
+  expected=$(cfw_prod_rules_expected)
+  conf=$CA_FS/opt/underground/pf-production.conf
+  loader=$CA_FS/opt/underground/pf-load-production
+  plist=$CA_FS/Library/LaunchDaemons/underground.firewall-production.plist
+  [[ -f $conf && ! -L $conf ]] || fail 'the production config is installed'
+  assert_eq 444 "$(ug_mode_of "$conf")" 'the production config is mode 444'
+  assert_eq "$expected" "$(<"$conf")" 'the production config holds the approved rules'
+  [[ -f $loader && ! -L $loader ]] || fail 'the production loader is installed'
+  assert_eq 555 "$(ug_mode_of "$loader")" 'the production loader is mode 555'
+  assert_contains 'pf-production.conf' "$(<"$loader")" 'the production loader names its config'
+  assert_contains 'mode=production' "$(<"$loader")" 'the production loader renders in production mode'
+  [[ -f $plist && ! -L $plist ]] || fail 'the production plist is installed'
+  assert_eq 644 "$(ug_mode_of "$plist")" 'the production plist is mode 644'
+  assert_contains '<string>underground.firewall-production</string>' "$(<"$plist")" 'the production plist names its label'
+  [[ ! -e $CA_FS/opt/underground/pf.conf && ! -e $CA_FS/opt/underground/pf-load && ! -e $CA_FS/Library/LaunchDaemons/underground.firewall.plist ]] || fail 'the test firewall files are removed'
+  assert_eq "$expected" "$(cfw_named_anchor_rules com.apple/opt-underground-prod | ug_pf_normalize)" 'the production anchor holds the approved rules'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/opt-underground)" 'the test anchor is empty'
+  if ug_pf_anchors | grep -qxF -- com.apple/opt-underground; then fail 'the cleared test anchor is not listed'; fi
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'no live anchor rules remain'
+  [[ -e $CA_ST/firewall_prod_loaded && ! -e $CA_ST/firewall_loaded ]] || fail 'the production daemon is loaded and the test daemon is unloaded'
+  grep -qx 'bootout system/underground.firewall' "$CA_ST/launchctl.log" || fail 'the conversion boots out the test firewall daemon'
+  grep -q "bootstrap system $plist" "$CA_ST/launchctl.log" || fail 'the conversion bootstraps the production firewall daemon'
+  grep -qx 'kickstart -k system/underground.firewall-production' "$CA_ST/launchctl.log" || fail 'the conversion kickstarts the production firewall daemon'
+  if grep -Eq '^enable .*underground\.firewall-production' "$CA_ST/launchctl.log"; then fail 'the conversion does not auto-enable the production daemon'; fi
+  rec=$(<"$CA_FS/opt/underground/record")
+  assert_eq 444 "$(ug_mode_of "$CA_FS/opt/underground/record")" 'the record keeps mode 444'
+  assert_contains 'pfconf /opt/underground/pf-production.conf' "$rec" 'the record names the production config'
+  assert_contains 'anchor com.apple/opt-underground-prod' "$rec" 'the record names the production anchor'
+  assert_contains 'pfloader /opt/underground/pf-load-production' "$rec" 'the record names the production loader'
+  assert_contains 'pfdaemon /Library/LaunchDaemons/underground.firewall-production.plist' "$rec" 'the record names the production daemon'
+  for line in 'pfconf /opt/underground/pf.conf' 'anchor com.apple/opt-underground' 'pfloader /opt/underground/pf-load' 'pfdaemon /Library/LaunchDaemons/underground.firewall.plist'; do
+    if grep -qxF -- "$line" <<<"$rec"; then fail "the production record does not name the test line: $line"; fi
+  done
+  grep -qxF -- "$sync_line" <<<"$rec" || fail 'the conversion keeps the sync record line'
+  grep -qxF -- "$tools_line" <<<"$rec" || fail 'the conversion keeps the tools record line'
+  ug_record_load || fail 'the converted record loads'
+  assert_eq production "$(ug_firewall_policy_mode)" 'the converted record selects production'
+  ug_firewall_prod_conf_check || fail 'the production config matches'
+  ug_firewall_prod_loader_check || fail 'the production loader matches'
+  ug_firewall_prod_daemon_check || fail 'the production plist matches'
+  ug_firewall_prod_loaded_check || fail 'the loaded production daemon matches'
+  assert_eq "$sync_sum" "$(ug_hash_file "$sync_plist")" 'the conversion leaves the sync plist unchanged'
+  assert_eq "$tools_sum" "$(ug_hash_file "$tools_plist")" 'the conversion leaves the tools plist unchanged'
+  assert_eq "$host_sum" "$(ug_hash_file "$host")" 'the conversion leaves host.yml unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'underground\.(sources|tools)'; then fail 'the conversion touches no sync or tools job'; fi
+}
+
+t_51_34() {
+  cfw_conv_install_sync
+  cfw_pf_drop com.apple/underground
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "the first conversion succeeds ($(<"$CA_ERR"))"
+  local before_record before_tree before_pf before_launch before_pf_log
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  before_pf_log=$(wc -l <"$CA_ST/pfctl.log")
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "the idempotent rerun succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the idempotent rerun ends PASS'
+  assert_contains 'already production' "$(<"$CA_OUT")" 'the idempotent rerun reports already production'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the idempotent rerun leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the idempotent rerun leaves the folder unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the idempotent rerun leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail 'the idempotent rerun touches no launchd job'; fi
+  if tail -n +"$((before_pf_log + 1))" "$CA_ST/pfctl.log" | grep -q -- '-q -a'; then fail 'the idempotent rerun loads no anchor'; fi
+}
+
+t_51_35() {
+  cfw_conv_install_sync
+  local before_record before_tree before_pf before_launch live_rules
+  live_rules=$(cfw_named_anchor_rules com.apple/underground)
+  [[ -n $live_rules ]] || fail 'the fixture keeps the live anchor rules'
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_launch=$(wc -l <"$CA_ST/launchctl.log")
+  ca_root firewall-production
+  assert_eq 77 "$CA_RC" 'conversion with live anchor rules exits unsafe'
+  assert_eq 'FAIL firewall-production' "$(tail -n 1 "$CA_OUT")" 'the live anchor refusal ends with FAIL firewall-production'
+  assert_contains 'live anchor com.apple/underground still holds rules' "$(<"$CA_ERR")" 'the live anchor refusal names the anchor'
+  assert_contains 'stop com.underground.agent-pf' "$(<"$CA_ERR")" 'the live anchor refusal names the old job'
+  assert_contains 'sudo launchctl bootout system/com.underground.agent-pf' "$(<"$CA_ERR")" 'the live anchor refusal prints the stop command'
+  assert_contains 'sudo pfctl -a com.apple/underground -F rules' "$(<"$CA_ERR")" 'the live anchor refusal prints the flush command'
+  assert_eq "$before_record" "$(<"$CA_FS/opt/underground/record")" 'the live anchor refusal leaves the record unchanged'
+  assert_eq "$before_tree" "$(tree_digest "$CA_FS/opt/underground")" 'the live anchor refusal leaves the folder unchanged'
+  assert_eq "$before_pf" "$(<"$CA_ST/pf.json")" 'the live anchor refusal leaves pf unchanged'
+  if tail -n +"$((before_launch + 1))" "$CA_ST/launchctl.log" | grep -Eq 'bootstrap|bootout|enable|kickstart'; then fail 'the live anchor refusal touches no launchd job'; fi
+  [[ ! -e $CA_FS/opt/underground/pf-production.conf && ! -e $CA_FS/opt/underground/pf-load-production && ! -e $CA_FS/Library/LaunchDaemons/underground.firewall-production.plist ]] || fail 'the live anchor refusal creates no production files'
+  cfw_pf_put com.apple/underground ''
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the live anchor is empty'
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "conversion with an empty live anchor succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'conversion with an empty live anchor ends PASS'
+  assert_eq '' "$(cfw_named_anchor_rules com.apple/underground)" 'the empty live anchor stays empty'
+  if ug_pf_anchors | grep -qxF -- com.apple/underground; then fail 'the empty live anchor is cleared from the anchor list'; fi
+  [[ -e $CA_ST/firewall_prod_loaded && ! -e $CA_ST/firewall_loaded ]] || fail 'the empty live anchor conversion swaps the firewall daemon'
+}
+
+t_51_36() {
+  cfw_conv_install_sync
+  cfw_pf_drop com.apple/underground
+  local conf=$CA_FS/opt/underground/pf.conf loader=$CA_FS/opt/underground/pf-load plist=$CA_FS/Library/LaunchDaemons/underground.firewall.plist record=$CA_FS/opt/underground/record prod_conf=$CA_FS/opt/underground/pf-production.conf
+  local original_conf original_loader original_plist original_record
+  original_conf=$(<"$conf"); original_loader=$(<"$loader"); original_plist=$(<"$plist"); original_record=$(<"$record")
+  chmod 644 "$conf" || fail 'cannot make the test config writable'
+  printf 'pass in quick all\n' >>"$conf" || fail 'cannot tamper with the test config'
+  chmod 444 "$conf" || fail 'cannot restore the test config mode'
+  cfw_conv_assert_refusal 'test firewall config /opt/underground/pf.conf does not match' 'a tampered test config'
+  chmod 644 "$conf" || fail 'cannot make the test config writable for restore'
+  printf '%s' "$original_conf" >"$conf" || fail 'cannot restore the test config'
+  chmod 444 "$conf" || fail 'cannot restore the test config mode'
+  chmod 755 "$loader" || fail 'cannot make the test loader writable'
+  printf 'changed\n' >"$loader" || fail 'cannot tamper with the test loader'
+  chmod 555 "$loader" || fail 'cannot restore the test loader mode'
+  cfw_conv_assert_refusal 'test firewall loader /opt/underground/pf-load does not match' 'a tampered test loader'
+  chmod 755 "$loader" || fail 'cannot make the test loader writable for restore'
+  printf '%s' "$original_loader" >"$loader" || fail 'cannot restore the test loader'
+  chmod 555 "$loader" || fail 'cannot restore the test loader mode'
+  chmod 644 "$plist" || fail 'cannot make the test plist writable'
+  printf 'changed\n' >>"$plist" || fail 'cannot tamper with the test plist'
+  cfw_conv_assert_refusal 'test firewall LaunchDaemon /Library/LaunchDaemons/underground.firewall.plist does not match' 'a tampered test plist'
+  printf '%s' "$original_plist" >"$plist" || fail 'cannot restore the test plist'
+  chmod 644 "$plist" || fail 'cannot restore the test plist mode'
+  : >"$CA_ST/firewall_loaded_mismatch" || fail 'cannot mark the test daemon mismatch'
+  cfw_conv_assert_refusal 'LaunchDaemon underground.firewall is not loaded or does not match' 'a loaded test daemon mismatch'
+  /bin/rm -f "$CA_ST/firewall_loaded_mismatch" || fail 'cannot clear the test daemon mismatch'
+  chmod 644 "$record" || fail 'cannot make the record writable'
+  printf '%s\n' "$original_record" | sed '/^pfconf /d' >"$record" || fail 'cannot tamper with the record'
+  chmod 444 "$record" || fail 'cannot restore the record mode'
+  cfw_conv_assert_refusal 'record firewall lines are not a complete coexistence or production policy' 'an incomplete firewall record'
+  chmod 644 "$record" || fail 'cannot make the record writable for restore'
+  printf '%s' "$original_record" >"$record" || fail 'cannot restore the record'
+  chmod 444 "$record" || fail 'cannot restore the record mode'
+  printf 'not the production config\n' >"$prod_conf" || fail 'cannot write a mismatched production config'
+  chmod 444 "$prod_conf" || fail 'cannot set the production config mode'
+  cfw_conv_assert_refusal 'production firewall config /opt/underground/pf-production.conf exists but does not match' 'a mismatched production config'
+  /bin/rm -f "$prod_conf" || fail 'cannot remove the mismatched production config'
+  [[ -e $CA_ST/firewall_loaded && ! -e $CA_ST/firewall_prod_loaded ]] || fail 'the mismatch refusals leave the test daemon in place'
+  assert_eq "$original_conf" "$(<"$conf")" 'the mismatch refusals end with the original test config'
+  assert_eq "$original_loader" "$(<"$loader")" 'the mismatch refusals end with the original test loader'
+  assert_eq "$original_plist" "$(<"$plist")" 'the mismatch refusals end with the original test plist'
+  assert_eq "$original_record" "$(<"$record")" 'the mismatch refusals end with the original record'
+}
+
+t_51_37() {
+  cfw_conv_install_sync
+  cfw_pf_drop com.apple/underground
+  local before_record before_tree before_pf before_anchor out=$CA_T/conv37.out err=$CA_T/conv37.err rc=0
+  before_record=$(<"$CA_FS/opt/underground/record")
+  before_tree=$(tree_digest "$CA_FS/opt/underground")
+  before_pf=$(<"$CA_ST/pf.json")
+  before_anchor=$(cfw_named_anchor_rules com.apple/opt-underground)
+  : >"$CA_ST/firewall_prod_kickstart_fail" || fail 'cannot mark the production kickstart failure'
+  ca_root firewall-production
+  assert_eq 77 "$CA_RC" 'a failed production kickstart exits unsafe'
+  assert_eq 'FAIL firewall-production' "$(tail -n 1 "$CA_OUT")" 'the failed production kickstart ends with FAIL firewall-production'
+  assert_contains 'launchctl kickstart of underground.firewall-production failed' "$(<"$CA_ERR")" 'the failed production kickstart is named'
+  assert_contains 'taken back: production firewall; test firewall restored' "$(<"$CA_OUT")" 'the failed production kickstart takes back the conversion'
+  cfw_conv_assert_test_policy 'the failed production kickstart' "$before_record" "$before_tree" "$before_pf" "$before_anchor"
+  /bin/rm -f "$CA_ST/firewall_prod_kickstart_fail" || fail 'cannot clear the production kickstart failure'
+  printf '1' >"$CA_ST/firewall_prod_run_exit" || fail 'cannot mark a failed production loader run'
+  ca_root firewall-production
+  assert_eq 77 "$CA_RC" 'a failed production loader run exits unsafe'
+  assert_eq 'FAIL firewall-production' "$(tail -n 1 "$CA_OUT")" 'the failed production loader run ends with FAIL firewall-production'
+  assert_contains 'the firewall loader run exited 1' "$(<"$CA_ERR")" 'the failed production loader run is named'
+  assert_contains 'taken back: production firewall; test firewall restored' "$(<"$CA_OUT")" 'the failed production loader run takes back the conversion'
+  cfw_conv_assert_test_policy 'the failed production loader run' "$before_record" "$before_tree" "$before_pf" "$before_anchor"
+  /bin/rm -f "$CA_ST/firewall_prod_run_exit" || fail 'cannot clear the failed production loader run'
+  ug_firewall_check_conf || fail 'the test firewall config is back after rollback'
+  ug_firewall_loaded_check || fail 'the test firewall daemon matches after rollback'
+  ug_firewall_verify || fail 'the test firewall anchor verifies after rollback'
+  ug_firewall_system_daemon_boot_check "$ug_fw_loader_label" || fail 'the test firewall daemon stays enabled after rollback'
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "the conversion succeeds after the rollbacks ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the conversion after the rollbacks ends PASS'
+  assert_contains 'pfconf /opt/underground/pf-production.conf' "$(<"$CA_FS/opt/underground/record")" 'the retry records the production policy'
+}
+
+t_51_38() {
+  cfw_conv_install_sync
+  cfw_pf_drop com.apple/underground
+  ca_root firewall-production
+  assert_eq 0 "$CA_RC" "the conversion before the start check succeeds ($(<"$CA_ERR"))"
+  assert_eq PASS "$(tail -n 1 "$CA_OUT")" 'the conversion before the start check ends PASS'
+  ug_record_load || fail 'the converted record loads'
+  assert_eq production "$(ug_firewall_policy_mode)" 'the converted record selects the production policy'
+  cfw_start_check
+  assert_eq 0 "$CFW_RC" "the services start check accepts the production policy ($(<"$CFW_ERR"))"
+  [[ ! -s $CFW_ERR ]] || fail "the production services start check is quiet: $(<"$CFW_ERR")"
+  [[ ! -e $CA_FS/opt/underground/pf.conf && ! -e $CA_FS/opt/underground/pf-load && ! -e $CA_FS/Library/LaunchDaemons/underground.firewall.plist ]] || fail 'the start check sees only the production firewall files'
+}
+
 t_51_32() {
   ug_mktemp_dir
   local tree=$UG_TMPDIR/fw out order=$UG_TMPDIR/order err=$UG_TMPDIR/err rc=0 lib
