@@ -2861,7 +2861,7 @@ t_60_42() {
 printf 'HOME=%s\nTMPDIR=%s\nTMP=%s\n' "\$HOME" "\$TMPDIR" "\$TMP"
 if [ -f "\$HOME/history" ]; then cat "\$HOME/history" || exit 11; fi
 printf 'saved session\n' >> "\$HOME/history" || exit 12
-if printf escape > "$SV_AGENT_HOME/escape"; then exit 13; fi
+if printf escape > "$SV_T/escape"; then exit 13; fi
 exit 0
 SH
   g60_c04c_seal
@@ -2874,7 +2874,7 @@ SH
 TMPDIR=$SV_CONF_STATE
 TMP=$SV_CONF_STATE
 saved session" "$(<"$SV_T/run.out")" 'the restarted job reads the previous session under state-only redirects'
-  [[ ! -e $SV_AGENT_HOME/escape ]] || fail 'the job wrote outside its state root'
+  [[ ! -e $SV_T/escape ]] || fail 'the job wrote outside its account'
   bad='[{"env":{"PATH":"'"$SV_AGENT_HOME"'"},'${svc:2}
   sv_runner_run "$bad" --job ask
   assert_eq 77 "$SV_RUN_RC" 'agent home is not a native code search root'

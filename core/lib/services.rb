@@ -22,7 +22,7 @@ module UG
     CONTROL_RE = /[\x00-\x1f\x7f]/.freeze
     PRINTABLE_RE = /\A[^\x00-\x1f\x7f]+\z/.freeze
     DIGEST_RE = /\A[0-9a-f]{64}\z/.freeze
-    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env secret_env missed].freeze
+    FIELDS = %w[name run as when requires_tool route upstream allowed_args limit env secret_env missed sandbox].freeze
     LABEL_PREFIX = 'underground.svc.'.freeze
     PLIST_HEADER = [
       '<?xml version="1.0" encoding="UTF-8"?>',
@@ -277,12 +277,17 @@ module UG
             secret_env[key] = name
           end
         end
+        if raw.key?('sandbox')
+          bad.call('sandbox must be true or false') unless [true, false].include?(raw['sandbox'])
+          bad.call('sandbox is only for as: agent') unless as == 'agent'
+        end
         entry = {
           'name' => name, 'run' => run, 'as' => as, 'when' => when_raw, 'when_kind' => schedule['kind'],
           'interval' => schedule['interval'], 'calendar' => schedule['calendar'], 'requires' => requires,
           'route' => route, 'upstream' => upstream, 'allowed_args' => allowed, 'limit' => limit
         }
         entry['missed'] = missed if missed
+        entry['sandbox'] = false if raw['sandbox'] == false
         entry['env'] = env if env
         entry['secret_env'] = secret_env if secret_env
         entry
@@ -426,7 +431,7 @@ module UG
     def self.service_definition_digest(entry, job_digest = nil)
       return nil unless entry.is_a?(Hash)
       fields = %w[name run as when when_kind interval calendar requires route upstream
-                  allowed_args limit env secret_env missed]
+                  allowed_args limit env secret_env missed sandbox]
       definition_payload(entry, fields, job_digest)
     end
 
@@ -459,6 +464,7 @@ module UG
         'requires' => requires, 'log' => spec['log'], 'tools' => tools.keys.sort.map { |name| [name, tools[name]] }
       }
       data['env'] = spec['env'] if spec['env'].is_a?(Hash) && !spec['env'].empty?
+      data['sandbox'] = false if spec['sandbox'] == false
       data['secret_env'] = spec['secret_env'] if spec['secret_env'].is_a?(Hash) && !spec['secret_env'].empty?
       Digest::SHA256.hexdigest(JSON.generate(data))
     end
@@ -561,10 +567,26 @@ module UG
         '"' + value.gsub(/[\\"]/) { |c| "\\#{c}" } + '"'
       end
 
-      def self.profile(home, roots)
-        real_home = Paths.real_path(home) || home
-        paths = Array(roots).flat_map { |rel| [File.join(home, rel), File.join(real_home, rel)] }.uniq
-        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
+      # The private temp and cache folders that macOS gives this account (confstr _CS_DARWIN_USER_TEMP_DIR
+      # and _CS_DARWIN_USER_CACHE_DIR). The shared /tmp is not one of them.
+      def self.temp_dirs
+        [65_537, 65_538].map { |key| Etc.confstr(key).to_s.chomp('/') }.select { |path| own_folder?(path) }
+      rescue SystemCallError, ArgumentError
+        []
+      end
+
+      # A service can replace its temp folder with a link to widen the next profile, so a link never counts.
+      def self.own_folder?(path, uid = Process.uid)
+        return false unless Paths.plain_absolute?(path)
+        st = Files.lstat(path, SystemCallError)
+        !st.nil? && st.directory? && !st.symlink? && st.uid == uid && (st.mode & 0o022) == 0
+      end
+
+      # Narrow tools read everything that the account can read and use the network. They write only in the
+      # home and the private temp folders of the account, so the store and the releases stay unchanged.
+      def self.profile(home, temp = temp_dirs)
+        paths = [home, *temp].flat_map { |path| [path, Paths.real_path(path) || path] }.uniq
+        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
                  '  (literal "/dev/null")']
         paths.each { |path| lines << "  (subpath #{quote(path)})" }
         (lines << ')').join("\n") + "\n"
@@ -676,7 +698,8 @@ module UG
         'log' => PRINTABLE_SPEC.merge(allow_nil: true), 'commit' => COMMIT_SPEC,
         'enabled' => { type: 'boolean', value: true, required: true }, 'held' => { type: 'boolean' },
         'error' => PRINTABLE_SPEC.merge(allow_nil: true),
-        'job_digest' => { type: 'string', allow_nil: true, pattern: DIGEST_RE }
+        'job_digest' => { type: 'string', allow_nil: true, pattern: DIGEST_RE },
+        'sandbox' => { type: 'boolean' }
       }.freeze
 
       def load_doc!(path, max, label, fields)
@@ -805,11 +828,11 @@ module UG
             held << name
             facts << { 'name' => "service #{name}", 'text' => "held: needs #{entry['requires']['name']}@#{entry['requires']['version']}" }
             prev = prev_jobs[name]
-            desired[name] = prev.merge('held' => true, 'enabled' => true) if prev.is_a?(Hash)
+            desired[name] = kept_spec(prev, entry).merge('held' => true, 'enabled' => true) if prev.is_a?(Hash)
             states[name] = { 'state' => 'held' }
           elsif spec['error']
             prev = prev_jobs[name]
-            desired[name] = prev.merge('enabled' => true, 'error' => spec['error']) if prev.is_a?(Hash)
+            desired[name] = kept_spec(prev, entry).merge('enabled' => true, 'error' => spec['error']) if prev.is_a?(Hash)
             mark_error.call(name, spec['error'])
           else
             desired[name] = spec
@@ -830,6 +853,7 @@ module UG
           item['env'] = built['env'] if built['env'].is_a?(Hash) && !built['env'].empty?
           item['secret_env'] = built['secret_env'] if built['secret_env'].is_a?(Hash) && !built['secret_env'].empty?
           item['tool_versions'] = built['tool_versions'] if built['tool_versions']
+          item['sandbox'] = false if built['sandbox'] == false
           if %w[every at].include?(built['when_kind'])
             item['missed'] = %w[skip coalesce].include?(built['missed']) ? built['missed'] : 'skip'
           end
@@ -944,12 +968,26 @@ module UG
         end
         spec['env'] = entry['env'] if entry['env'].is_a?(Hash) && !entry['env'].empty?
         spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?
+        spec['sandbox'] = false if entry['sandbox'] == false
         spec['tool_versions'] = versions unless versions.empty?
         spec['job_digest'] = Services.job_digest(spec, @root) if spec['when_kind'] == 'always'
         spec
       end
 
+      # A held or failing service keeps its last good definition, but not a missing sandbox that the config dropped.
+      def kept_spec(prev, entry)
+        return prev if prev['sandbox'] != false || entry['sandbox'] == false
+        kept = prev.reject { |key, _value| key == 'sandbox' }
+        kept['job_digest'] = Services.job_digest(kept, @root) if kept['when_kind'] == 'always'
+        kept
+      end
+
       def service_summary(spec)
+        return "#{schedule_summary(spec)}, without the sandbox" if spec['sandbox'] == false
+        schedule_summary(spec)
+      end
+
+      def schedule_summary(spec)
         return 'on (always)' if spec['when_kind'] == 'always'
         return "on (every #{spec['interval']}s)" if spec['when_kind'] == 'every'
         return 'on (on call)' unless spec['when_kind'] == 'at'
@@ -1689,14 +1727,18 @@ module UG
 
       def confinement_for(entry, home)
         return nil unless @role == 'agent'
+        return nil if entry['sandbox'] == false
         layout = writable_layout!(entry, home)
         tools = entry_tools(entry)
-        roots = (layout['state'] + layout['cache']).uniq
         sandbox = Confinement.check_sandbox!
-        profile = Confinement.profile(home, roots)
+        profile = Confinement.profile(home)
         tool = tool_name(Array(entry['argv']).first)
         tool ||= tools[0] if tools.length == 1
-        { 'sandbox' => sandbox, 'profile' => profile, 'env' => Confinement.redirect_env(home, layout, tool) }
+        env = Confinement.redirect_env(home, layout, tool)
+        temp = Confinement.temp_dirs.first
+        own = entry['env'].is_a?(Hash) && entry['env'].key?('TMPDIR')
+        env = { 'TMPDIR' => temp }.merge(env) if temp && !own
+        { 'sandbox' => sandbox, 'profile' => profile, 'env' => env }
       end
 
       def tool_name(arg)

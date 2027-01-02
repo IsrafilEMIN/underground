@@ -73,7 +73,7 @@ Each entry has a `state`: `active` (the default), `archived` or `absent`. The ro
 
 The recovery gate applies to every state before any action. An unsafe, damaged, blocked, cleanup-pending or pending-trial gate records a failure for the entry and changes nothing: no download, install, archive, removal or `current` link change. A held rejected selection refuses its exact version (`2`) until resolved.
 
-A managed launch of an installed tool runs its verified read-only release with no network access and writes only inside its declared state and cache roots. The tool cannot fetch an update offer or download or run an updater helper, and the release hashes stay unchanged. An existing session keeps its schema across appends, restarts and reopens while an unapproved update is offered.
+A managed launch of an installed tool runs its verified read-only release. By default it writes only in the home and the private temp folders of the agent account, see [services](services.md#agent-service-sandbox). The tool can use the network, so it can ask for an update and download a helper, but it cannot change the installed release or the selected version. When the tool has declared state and cache roots, `HOME`, `XDG_CACHE_HOME` and the temp folder point to them. Turn self-updates off in the settings of the tool: an unapproved newer version in its own home could change the format of its sessions.
 
 ## Package hooks
 
