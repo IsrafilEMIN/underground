@@ -15,7 +15,7 @@
 #   The driver verifies the installed production config, loader and LaunchDaemon
 #   plist (modes, root:wheel owner, exact protected content and template), the
 #   loaded launchd job identity, that pf anchor com.apple/opt-underground-prod
-#   equals the 11 approved rules after pfctl normalization, and that the
+#   equals the 14 approved rules after pfctl normalization, and that the
 #   installed loader exits 0 quietly for --root /opt/underground while the
 #   anchor remains exact. A missing production file on an installed record or
 #   an unloaded daemon job is a failure, not a skip. Exit 0 prints PASS, exit
