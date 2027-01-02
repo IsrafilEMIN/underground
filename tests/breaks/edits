@@ -6053,3 +6053,7 @@
 @ 76.10 core/lib/services.rb
 -        elsif kind == 'at' && info['failures'].is_a?(Integer) && info['failures'] >= 1
 +        elsif kind == 'at' && info['failures'].is_a?(Integer) && info['failures'] >= 3
+
+@ 76.11 core/lib/services.rb
+-        key = Services.missing_agent_key(keys, sock) if sock && Services.reload_agent(sock)
++        key = key if sock && Services.reload_agent(sock)

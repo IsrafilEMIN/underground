@@ -49,9 +49,9 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 
 ### Owner services and the key agent
 
-launchd starts owner services without the key agent of the login session, and the address of that agent changes at every restart. `ug-run` gives an `as: owner` service `SSH_AUTH_SOCK` for that agent (see [links](links.md)), unless the service sets it in `env`. So a service can log in with a key that has a passphrase, while the agent holds the key. After a restart the agent is empty until the owner unlocks the key once, for example with `ssh-add ~/.ssh/id_ed25519`. An agent service never gets it.
+launchd starts owner services without the key agent of the login session, and the address of that agent changes at every restart. `ug-run` gives an `as: owner` service `SSH_AUTH_SOCK` for that agent (see [links](links.md)), unless the service sets it in `env`. So a service can log in with a key that has a passphrase, while the agent holds the key. After a restart the agent is empty until the sync loads the key again (see below). An agent service never gets it.
 
-While any service is declared, each sync checks every `account.login_keys` key: if its private key has a passphrase and the agent does not hold it, the status shows a `login-key` message with the `ssh-add` command. A key without a passphrase needs no agent.
+While any service is declared, each sync checks every `account.login_keys` key: if its private key has a passphrase and the agent does not hold it, the sync first asks macOS to load it again from the keychain (`ssh-add --apple-load-keychain`), so after a restart the agent is full again within a minute of the login. Only if that fails does the status show a `login-key` message. The passphrase gets into the keychain once with `ssh-add --apple-use-keychain <key>`. A key without a passphrase needs no agent.
 
 ### Agent service sandbox
 

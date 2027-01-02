@@ -576,6 +576,16 @@ module UG
       nil
     end
 
+    SSH_ADD = '/usr/bin/ssh-add'
+
+    def self.reload_agent(sock)
+      status, = ChildProcess.run([SSH_ADD, '--apple-load-keychain'], env: { 'PATH' => '/usr/bin:/bin', 'SSH_AUTH_SOCK' => sock },
+                                 timeout: 20, max_output: 65_536, stderr: 0)
+      status.success?
+    rescue SystemCallError, Timeout::Error
+      false
+    end
+
     class Confinement
       SANDBOX = '/usr/bin/sandbox-exec'.freeze
 
@@ -1029,11 +1039,15 @@ module UG
       def login_key_problems
         keys = @config['account'].is_a?(Hash) ? @config['account']['login_keys'] : nil
         return [] unless keys.is_a?(Array)
-        key = Services.missing_agent_key(keys, Links.agent_socket)
+        sock = Links.agent_socket
+        key = Services.missing_agent_key(keys, sock)
+        return [] unless key
+        # After a restart the agent is empty; macOS can refill it from the passphrases in the keychain.
+        key = Services.missing_agent_key(keys, sock) if sock && Services.reload_agent(sock)
         return [] unless key
         [{ 'id' => 'login-key',
            'text' => "the key agent does not hold the login key #{key}, so jobs cannot log in to the agent account",
-           'do' => "unlock it once after each restart with: ssh-add #{key}" }]
+           'do' => "unlock it once with: ssh-add --apple-use-keychain #{key}; later syncs load it again after a restart" }]
       end
 
       def service_problem(name, text)

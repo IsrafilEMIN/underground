@@ -3187,3 +3187,28 @@ t_76_10() {
 nil
 nil' "$out" 'a daily job reports its first failed run, a frequent job waits for three'
 }
+
+t_76_11() {
+  local d out pid
+  d=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$d")
+  ssh-keygen -q -t ed25519 -N secretpw -f "$d/locked" || fail 'cannot make a key'
+  printf '#!/bin/sh\necho secretpw\n' >"$d/pass" && chmod 755 "$d/pass"
+  # Stands in for macOS: loads the key from "the keychain" (here the helper above) without typing.
+  printf '#!/bin/sh\n[ "$1" = --apple-load-keychain ] || exit 9\nSSH_ASKPASS=%s/pass SSH_ASKPASS_REQUIRE=force exec /usr/bin/ssh-add %s/locked </dev/null 2>/dev/null\n' "$d" "$d" >"$d/ssh-add"
+  chmod 755 "$d/ssh-add"
+  pid=$(/usr/bin/ssh-agent -a "$d/agent" -s | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+  [[ -n $pid ]] || fail 'cannot start a test agent'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    d = ARGV[0]
+    UG::Links.define_singleton_method(:agent_socket) { |*| "#{d}/agent" }
+    e = UG::Services::Engine.allocate
+    e.instance_variable_set(:@config, { "account" => { "login_keys" => ["#{d}/locked.pub"] } })
+    UG::Services.send(:remove_const, :SSH_ADD); UG::Services.const_set(:SSH_ADD, "#{d}/missing")
+    puts e.send(:login_key_problems).map { |p| p["id"] }.inspect
+    UG::Services.send(:remove_const, :SSH_ADD); UG::Services.const_set(:SSH_ADD, "#{d}/ssh-add")
+    puts e.send(:login_key_problems).inspect' "$d" 2>&1)
+  kill "$pid" 2>/dev/null
+  assert_eq '["login-key"]
+[]' "$out" 'a sync refills an empty key agent from the keychain, and reports only what it cannot refill'
+}
