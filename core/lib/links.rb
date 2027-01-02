@@ -59,6 +59,24 @@ module UG
       ConnectionAttempts=1 ServerAliveInterval=3 ServerAliveCountMax=2 LogLevel=ERROR
     ].freeze
 
+    # launchd gives each login session one key agent; its socket moves at every restart.
+    AGENT_SOCKETS = '/private/var/run/com.apple.launchd.*/Listeners'
+
+    # The owner's key agent for jobs that launchd starts without it: a socket of this account
+    # in a folder that only this account can open. A link or a shared folder never counts.
+    def self.agent_socket(uid = Process.uid, pattern = AGENT_SOCKETS)
+      own = ENV['SSH_AUTH_SOCK'].to_s
+      (own.empty? ? [] : [own]).concat(Dir.glob(pattern).sort).find { |path| own_socket?(path, uid) }
+    end
+
+    def self.own_socket?(path, uid)
+      return false unless Paths.plain_absolute?(path)
+      st = Files.lstat(path, SystemCallError)
+      dir = Files.lstat(File.dirname(path), SystemCallError)
+      !st.nil? && st.socket? && st.uid == uid && !dir.nil? && dir.directory? && !dir.symlink? &&
+        dir.uid == uid && (dir.mode & 0o077) == 0
+    end
+
     def self.failure(reason)
       UG::Error.new(*FAILURES.fetch(reason))
     end
@@ -221,8 +239,8 @@ module UG
     def transport(local, request)
       env = { 'PATH' => '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL' => 'C', 'LANG' => 'C',
               'HOME' => local[:owner_home] }
-      sock = ENV['SSH_AUTH_SOCK']
-      env['SSH_AUTH_SOCK'] = sock unless sock.to_s.empty?
+      sock = self.class.agent_socket
+      env['SSH_AUTH_SOCK'] = sock if sock
       status, raw = ChildProcess.run(ssh_argv(local), env: env, stdin: JSON.generate(request),
                                      timeout: SSH_TIMEOUT, max_output: MAX_REPLY + 1,
                                      stderr: 0, file_limit: MAX_REPLY)

@@ -6037,3 +6037,23 @@
 @ 76.7 core/lib/services.rb
 -        env = { 'TMPDIR' => temp }.merge(env) if temp && !own
 +        env = { 'TMPDIR' => temp }.merge(env) if temp
+
+@ 43.20 core/lib/links.rb
+-        dir.uid == uid && (dir.mode & 0o077) == 0
++        dir.uid == uid
+
+@ 76.8 core/lib/services.rb
+-        if entry['as'] == 'owner' && !env.key?('SSH_AUTH_SOCK')
++        if !env.key?('SSH_AUTH_SOCK')
+
+@ 76.9 core/lib/services.rb
+-        return priv unless held.include?(print)
++        return priv if held.nil?
+
+@ 76.10 core/lib/services.rb
+-        elsif kind == 'at' && info['failures'].is_a?(Integer) && info['failures'] >= 1
++        elsif kind == 'at' && info['failures'].is_a?(Integer) && info['failures'] >= 3
+
+@ 76.11 core/lib/services.rb
+-        key = Services.missing_agent_key(keys, sock) if sock && Services.reload_agent(sock)
++        key = key if sock && Services.reload_agent(sock)

@@ -3128,3 +3128,87 @@ t_76_7() {
   sv_runner_run "$base"',"env":{"TMPDIR":"'"$SV_AGENT_HOME"'"}}]' ask
   assert_eq "$SV_AGENT_HOME" "$(<"$SV_T/run.out")" 'the temp folder from services.yml wins'
 }
+
+t_76_8() {
+  sv_runner_fixture
+  local short agent
+  short=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$short")
+  agent=$short/launchd.x
+  mkdir -p "$agent" && chmod 700 "$agent" || fail 'cannot make the agent folder'
+  /usr/bin/ruby -rsocket -e 's = UNIXServer.new(ARGV[0]); Thread.new { sleep 120; exit }; loop { s.accept.close }' "$agent/Listeners" >/dev/null 2>&1 &
+  local i
+  for ((i = 0; i < 100; i++)); do [[ -S $agent/Listeners ]] && break; sleep 0.05; done
+  printf '\nUG::Links.send(:remove_const, :AGENT_SOCKETS)\nUG::Links.const_set(:AGENT_SOCKETS, "%s/launchd.*/Listeners")\n' "$short" >>"$SV_CORE/lib/links.rb" ||
+    fail 'cannot point the core at the test agent'
+  printf '#!/bin/sh\nprintf "%%s" "${SSH_AUTH_SOCK:-none}"\n' >"$SV_ROOT/prog.sh"
+  chmod 755 "$SV_ROOT/prog.sh"
+  local svc='[{"name":"own","as":"%s","when_kind":"on_call","allowed_args":[],"limit":30,"argv":["'$SV_ROOT/prog.sh'"],"paths":[],"enabled":true,"held":false}]'
+  SV_AS=owner sv_runner_run "$(printf "$svc" owner)" own
+  assert_eq 0 "$SV_RUN_RC" "the owner service runs ($(<"$SV_T/run.err"))"
+  assert_eq "$agent/Listeners" "$(<"$SV_T/run.out")" 'an owner service gets the key agent of the login session'
+  SV_AS=agent sv_runner_run "$(printf "$svc" agent)" own
+  assert_eq 0 "$SV_RUN_RC" "the agent service runs ($(<"$SV_T/run.err"))"
+  assert_eq none "$(<"$SV_T/run.out")" 'an agent service never gets the key agent of the owner'
+}
+
+t_76_9() {
+  local d out pid
+  d=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$d")
+  ssh-keygen -q -t ed25519 -N secretpw -f "$d/locked" && ssh-keygen -q -t ed25519 -N '' -f "$d/open" || fail 'cannot make keys'
+  printf '#!/bin/sh\necho secretpw\n' >"$d/pass" && chmod 755 "$d/pass"
+  pid=$(/usr/bin/ssh-agent -a "$d/agent" -s | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+  [[ -n $pid ]] || fail 'cannot start a test agent'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    s = UG::Services; d = ARGV[0]; sock = "#{d}/agent"
+    puts s.missing_agent_key(["#{d}/open.pub"], sock).inspect
+    puts s.missing_agent_key(["#{d}/open.pub", "#{d}/locked.pub"], sock)
+    puts s.missing_agent_key(["#{d}/locked.pub"], nil)
+    system({ "SSH_AUTH_SOCK" => sock, "SSH_ASKPASS" => "#{d}/pass", "SSH_ASKPASS_REQUIRE" => "force" },
+           "/usr/bin/ssh-add", "#{d}/locked", in: "/dev/null", err: "/dev/null") or abort "ssh-add failed"
+    puts s.missing_agent_key(["#{d}/locked.pub"], sock).inspect' "$d" 2>&1)
+  kill "$pid" 2>/dev/null
+  assert_eq "nil
+$d/locked
+$d/locked
+nil" "$out" 'a passphrase login key counts as missing until the key agent holds it'
+}
+
+t_76_10() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    e = UG::Services::Engine.allocate
+    info = { "loaded" => true, "failures" => 1, "last_exit" => 3 }
+    puts e.send(:job_problem, info, false, "at").inspect
+    puts e.send(:job_problem, info, false, "every").inspect
+    puts e.send(:job_problem, info.merge("failures" => 0), false, "at").inspect')
+  assert_eq '"its last run failed (exit 3)"
+nil
+nil' "$out" 'a daily job reports its first failed run, a frequent job waits for three'
+}
+
+t_76_11() {
+  local d out pid
+  d=$(/usr/bin/mktemp -d /private/tmp/ug-agent.XXXXXX) || fail 'cannot make a short folder'
+  UG_TMPDIRS+=("$d")
+  ssh-keygen -q -t ed25519 -N secretpw -f "$d/locked" || fail 'cannot make a key'
+  printf '#!/bin/sh\necho secretpw\n' >"$d/pass" && chmod 755 "$d/pass"
+  # Stands in for macOS: loads the key from "the keychain" (here the helper above) without typing.
+  printf '#!/bin/sh\n[ "$1" = --apple-load-keychain ] || exit 9\nSSH_ASKPASS=%s/pass SSH_ASKPASS_REQUIRE=force exec /usr/bin/ssh-add %s/locked </dev/null 2>/dev/null\n' "$d" "$d" >"$d/ssh-add"
+  chmod 755 "$d/ssh-add"
+  pid=$(/usr/bin/ssh-agent -a "$d/agent" -s | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+  [[ -n $pid ]] || fail 'cannot start a test agent'
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    d = ARGV[0]
+    UG::Links.define_singleton_method(:agent_socket) { |*| "#{d}/agent" }
+    e = UG::Services::Engine.allocate
+    e.instance_variable_set(:@config, { "account" => { "login_keys" => ["#{d}/locked.pub"] } })
+    UG::Services.send(:remove_const, :SSH_ADD); UG::Services.const_set(:SSH_ADD, "#{d}/missing")
+    puts e.send(:login_key_problems).map { |p| p["id"] }.inspect
+    UG::Services.send(:remove_const, :SSH_ADD); UG::Services.const_set(:SSH_ADD, "#{d}/ssh-add")
+    puts e.send(:login_key_problems).inspect' "$d" 2>&1)
+  kill "$pid" 2>/dev/null
+  assert_eq '["login-key"]
+[]' "$out" 'a sync refills an empty key agent from the keychain, and reports only what it cannot refill'
+}
