@@ -45,6 +45,16 @@ The top level is a map with optional `format: 1` and `services` (at most 200). U
 | `limit` | `none` or `<N>s|m|h` (at most 7 days). Default `none` for `always`, `30m` otherwise. The `ug-run` wrapper enforces it and returns `124` on timeout. |
 | `env` | Optional map of at most 100 short environment variables (`[A-Za-z_][A-Za-z0-9_]*` names, printable values up to 500 characters). Code-loading variables are checked at launch like native settings; an untrusted code search path is refused with `77` (`untrusted code search path`, action `remove the untrusted code search path`). |
 | `secret_env` | Optional map of at most 100 environment variables to opaque host secret grant key names; see below. |
+| `sandbox` | For `as: agent` only. Default `true`. `false` runs the service plainly as the agent account; see below. |
+
+### Agent service sandbox
+
+The separate account is the wall: an agent service cannot open the owner's home, and the firewall rules for incoming connections apply to it. Inside that account there are two kinds of service:
+
+- **Narrow tools (default):** the service runs under Seatbelt. It can read what the account can read and use the network. It can write only in the home of the account and in the private temp and cache folders that macOS gives the account. The shared `/tmp`, the config store and the installed releases stay closed.
+- **General job runners (`sandbox: false`):** a scheduler that starts a browser, `omp` or other programs runs plainly as the account. Status shows `without the sandbox`.
+
+The sandbox protects against mistakes of a tool. It is not a wall against a hostile one: a program that can write in the home can, for example, install a job there. Whoever can push to the config repo selects the code and this choice.
 
 ### Service secrets
 

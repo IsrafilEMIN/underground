@@ -68,7 +68,7 @@ abort 'state is inside the installation' if state == File.realpath(root) || stat
 probe = <<~'PROBE'
   require 'tempfile'
   begin
-    Tempfile.create('ug-outside-', '..') { abort 'undeclared sibling writable' }
+    Tempfile.create('ug-outside-', '/private/tmp') { abort 'a folder outside the account is writable' }
   rescue Errno::EPERM, Errno::EACCES
   end
   require 'tempfile'

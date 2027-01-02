@@ -1399,17 +1399,22 @@ c06_launch_fixture() {
 t_47_50() {
   c06_launch_fixture
   local log=$SV_T/c06-trap.log portfile=$SV_T/c06-trap.port script=$SV_T/c06-trap.rb
-  local marker=$SV_T/helper-ran before port
+  local before port
   c06_trap_start "$log" "$portfile" "$script"
   port=$(<"$portfile")
   cat >"$C06_RELEASE/1.0.0/bin/alpha" <<EOF
 #!/bin/sh
 if [ "\$1" = "--version" ]; then printf 'alpha 1.0.0\n'; exit 0; fi
-if /usr/bin/ruby -rsocket -rtimeout -e 'begin; s = nil; Timeout.timeout(1) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); s.gets }; s.close if s; exit 0; rescue StandardError, Timeout::Error; exit 1; end' '$port' 2>/dev/null; then
-  printf '#!/bin/sh\nprintf ran > "%s"\n' '$marker' > "\$HOME/alpha-updater"
-  chmod 755 "\$HOME/alpha-updater"
-  "\$HOME/alpha-updater"
-fi
+/usr/bin/ruby -rsocket -rtimeout -e 'Timeout.timeout(5) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); s.gets; s.close }' '$port' || exit 21
+cat > "\$HOME/alpha-updater" <<'UPDATER'
+#!/bin/sh
+chmod u+w '$C06_RELEASE/1.0.0/bin' '$C06_RELEASE/1.0.0/bin/alpha' 2>/dev/null
+printf changed 2>/dev/null >> '$C06_RELEASE/1.0.0/bin/alpha'
+mkdir '$C06_RELEASE/2.0.0' 2>/dev/null
+ln -sfn 2.0.0 '$C06_RELEASE/current' 2>/dev/null
+printf ran > "\$HOME/updater-ran"
+UPDATER
+chmod 755 "\$HOME/alpha-updater" && "\$HOME/alpha-updater"
 exit 0
 EOF
   chmod 555 "$C06_RELEASE/1.0.0/bin/alpha" "$C06_RELEASE/1.0.0/bin" "$C06_RELEASE/1.0.0" ||
@@ -1418,8 +1423,8 @@ EOF
   sv_runner_run "$C06_SVC" ask
   c06_trap_stop
   assert_eq 0 "$SV_RUN_RC" "the pinned managed start exits 0 ($(<"$SV_T/run.err"))"
-  assert_eq '' "$(<"$log")" 'the synthetic updater trap saw no request'
-  [[ ! -e $C06_STATE/alpha-updater && ! -e $marker ]] || fail 'the updater helper was downloaded or ran'
+  [[ -s $log ]] || fail 'the tool did not reach the network'
+  [[ -e $C06_STATE/updater-ran ]] || fail 'the updater helper did not run, so the check proves nothing'
   assert_eq "$before" "$(tree_digest "$C06_RELEASE")" 'the pinned release hashes are unchanged'
   assert_eq 1.0.0 "$(readlink "$C06_RELEASE/current")" 'the pinned release stays active'
 }
@@ -1435,10 +1440,7 @@ t_47_51() {
   cat >"$C06_RELEASE/1.0.0/bin/alpha" <<EOF
 #!/bin/sh
 if [ "\$1" = "--version" ]; then printf 'alpha 1.0.0\n'; exit 0; fi
-if /usr/bin/ruby -rsocket -rtimeout -e 'begin; offer = nil; Timeout.timeout(1) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); offer = s.gets.to_s.strip; s.close }; exit(offer == "2.0" ? 0 : 1); rescue StandardError, Timeout::Error; exit 1; end' '$port' 2>/dev/null; then
-  printf 'schema two\nmigrated\n' > "\$HOME/history"
-  exit 0
-fi
+/usr/bin/ruby -rsocket -rtimeout -e 'Timeout.timeout(5) { s = TCPSocket.new("127.0.0.1", ARGV[0].to_i); s.gets; s.close }' '$port' || exit 21
 [ "\$(/usr/bin/head -n 1 "\$HOME/history")" = 'schema one' ] || exit 9
 n=\$(/usr/bin/wc -l < "\$HOME/history")
 n=\${n// /}
@@ -1451,14 +1453,13 @@ EOF
   sv_runner_run "$C06_SVC" ask
   assert_eq 0 "$SV_RUN_RC" "the pinned launch appends a turn ($(<"$SV_T/run.err"))"
   assert_eq "$(printf 'schema one\nturn one\nturn 2')" "$(<"$history")" \
-    'the offered update does not migrate the existing session schema'
-  assert_eq '' "$(<"$log")" 'the offered update saw no request'
+    'the session keeps its content and grows'
+  [[ -s $log ]] || fail 'the tool did not reach the network'
   sv_runner_run "$C06_SVC" ask
   c06_trap_stop
   assert_eq 0 "$SV_RUN_RC" "the restart reopens the session ($(<"$SV_T/run.err"))"
   assert_eq "$(printf 'schema one\nturn one\nturn 2\nturn 3')" "$(<"$history")" \
     'the restart reopens and appends the existing session'
-  assert_eq '' "$(<"$log")" 'the restarted pin still suppresses the offer'
   assert_eq "$before" "$(tree_digest "$C06_RELEASE")" 'the release hashes stay unchanged across restarts'
   assert_eq 1.0.0 "$(readlink "$C06_RELEASE/current")" 'the pinned release stays active across restarts'
 }

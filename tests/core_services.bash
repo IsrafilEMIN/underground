@@ -1016,6 +1016,10 @@ module UG
   end
 end
 RUBY
+  # These fixtures live in the temp folder of the test account, so the runner gets one of its own.
+  mkdir -p "$SV_T/agent-temp" || fail 'cannot make the agent temp folder'
+  printf '\nUG::Services::Confinement.define_singleton_method(:temp_dirs) { ["%s"] }\n' "$SV_T/agent-temp" \
+    >>"$copy/lib/services.rb" || fail 'cannot set the agent temp folder'
   SV_CORE=$copy
   printf '#!/bin/sh\necho "args:$*"\nexit 0\n' >"$SV_ROOT/prog.sh"
   chmod 755 "$SV_ROOT/prog.sh"
@@ -2555,7 +2559,8 @@ t_50_65() {
   cat >"$SV_CONF_TOOL" <<SH
 #!/bin/sh
 printf 'inside\n' > "$SV_CONF_STATE/allowed.txt" || exit 11
-if printf 'escape\n' > "$SV_AGENT_HOME/escaped.txt" 2>/dev/null; then exit 12; fi
+printf 'home\n' > "$SV_AGENT_HOME/home.txt" || exit 12
+printf 'temp\n' > "$SV_T/agent-temp/temp.txt" || exit 17
 if printf 'escape\n' > "$SV_T/escaped-outside.txt" 2>/dev/null; then exit 13; fi
 if chmod 600 "$target" 2>/dev/null; then exit 14; fi
 if rm -f "$target" 2>/dev/null; then exit 15; fi
@@ -2567,7 +2572,8 @@ SH
   sv_runner_run "$SV_CONF_MANIFEST" ask
   assert_eq 0 "$SV_RUN_RC" "a confined service writes inside its declared root ($(<"$SV_T/run.err"))"
   [[ -f $SV_CONF_STATE/allowed.txt ]] || fail 'the declared state write did not reach its root'
-  [[ ! -e $SV_AGENT_HOME/escaped.txt && ! -e $SV_T/escaped-outside.txt ]] || fail 'a write outside the declared roots was allowed'
+  [[ -f $SV_AGENT_HOME/home.txt && -f $SV_T/agent-temp/temp.txt ]] || fail 'the home and the private temp folder are not writable'
+  [[ ! -e $SV_T/escaped-outside.txt ]] || fail 'a write outside the home and the temp folder was allowed'
   assert_eq 555 "$(stat -f '%Lp' "$target")" 'the protected store mode is unchanged'
   assert_eq '#!/bin/sh
 exit 0' "$(<"$target")" 'the protected store content is unchanged'
@@ -2987,4 +2993,82 @@ t_74_7() {
     'a changed secret_env declaration reaches the runtime manifest'
   [[ $(printf '%s' "$item" | sv_jget definition_digest) != "$digest1" ]] ||
     fail 'a changed secret_env declaration kept the same definition digest'
+}
+
+t_76_1() {
+  sv_fixture
+  local base=$'format: 1\nservices:\n  - name: one\n    run: ["store:bin/one"]\n    when: always\n' out
+  sv_parse_services "${base}"$'    sandbox: false\n'
+  sv_parse_ok 'an agent service without the sandbox'
+  out=$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["sandbox"].inspect')
+  assert_eq false "$out" 'the choice is kept'
+  sv_parse_services "${base}"$'    sandbox: true\n'
+  sv_parse_ok 'an agent service with the sandbox'
+  out=$(printf '%s' "$sv_parse_out" | /usr/bin/ruby -rjson -e 'puts JSON.parse(STDIN.read)["services"][0]["sandbox"].inspect')
+  assert_eq nil "$out" 'the sandbox is the default'
+  sv_parse_services "${base}"$'    sandbox: "off"\n'
+  sv_parse_bad 78 'a sandbox value that is not true or false'
+  sv_parse_services "${base}"$'    as: owner\n    sandbox: false\n'
+  sv_parse_bad 78 'a sandbox choice for an owner service'
+}
+
+s76_fixture() {
+  sv_runner_fixture
+  export SV_AS=agent
+  local i
+  mkdir -p "$SV_STORE/$SV_COMMIT/bin" || fail 'cannot make the program folder'
+  cat >"$SV_STORE/$SV_COMMIT/bin/one" <<'PROG' || fail 'cannot write the program'
+#!/bin/sh
+if (printf x >"$HOME/made-by-service") 2>/dev/null; then printf 'home:yes '; else printf 'home:no '; fi
+if (printf x >"$1") 2>/dev/null; then printf 'outside:yes '; else printf 'outside:no '; fi
+if /usr/bin/ruby -rsocket -e 'TCPSocket.new("127.0.0.1", ARGV[0].to_i).close' "$2" 2>/dev/null
+then echo net:yes; else echo net:no; fi
+PROG
+  chmod 755 "$SV_STORE/$SV_COMMIT/bin/one"
+  /usr/bin/ruby -rsocket -e 's = TCPServer.new("127.0.0.1", 0); File.write(ARGV[0], s.addr[1].to_s); Thread.new { sleep 60; exit }; loop { s.accept.close }' \
+    "$SV_T/port" >/dev/null 2>&1 &
+  S76_PID=$!
+  for ((i = 0; i < 100; i++)); do [[ ! -s $SV_T/port ]] || break; sleep 0.05; done
+  [[ -s $SV_T/port ]] || fail 'the loopback listener did not start'
+}
+
+s76_apply() {
+  local extra=${1:-}
+  sv_manifest "$SV_COMMIT" '{"format":1,"commit":"'"$SV_COMMIT"'","owner_only":[],"tools":{},"services":[{"name":"one","run":["store:bin/one","'"$SV_T/outside.txt"'","'"$(<"$SV_T/port")"'"],"as":"agent","when":"on call","when_kind":"on_call","interval":null,"calendar":null,"requires":null,"route":null,"upstream":null,"allowed_args":[],"limit":30'"$extra"'}]}'
+  sv_engine_run "$SV_COMMIT" one
+  SV_RUN_RC=0
+  /usr/bin/ruby -r "$SV_T/etc.rb" "$SV_CORE/bin/ug-run" --root "$SV_ROOT" one >"$SV_T/run.out" 2>"$SV_T/run.err" || SV_RUN_RC=$?
+  assert_eq 0 "$SV_RUN_RC" "the service runs ($(<"$SV_T/run.err"))"
+}
+
+t_76_2() {
+  s76_fixture
+  s76_apply
+  assert_eq 'home:yes outside:no net:yes' "$(<"$SV_T/run.out")" 'a narrow tool has its home and the network, and nothing outside'
+  assert_eq 'on (on call)' "$(sv_fact one)" 'the status of a narrow tool is unchanged'
+  s76_apply ',"sandbox":false'
+  assert_eq 'home:yes outside:yes net:yes' "$(<"$SV_T/run.out")" 'a general job runner runs plainly as the account'
+  assert_eq 'on (on call), without the sandbox' "$(sv_fact one)" 'the status shows a service without the sandbox'
+  kill "$S76_PID"
+}
+
+t_76_3() {
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    list = UG::Services::Confinement.temp_dirs
+    abort "no private temp folder" if list.empty?
+    abort "a shared folder is on the list: #{list}" if list.any? { |d| ["/tmp", "/private/tmp", "/var/tmp"].include?(File.realpath(d)) }
+    abort "another account owns it: #{list}" unless list.all? { |d| File.stat(d).uid == Process.uid && File.stat(d).mode & 0o022 == 0 }
+    puts "ok"') || fail "wrong temp folders: $out"
+  assert_eq ok "$out" 'the writable temp folders belong to this account only'
+}
+
+t_76_4() {
+  sv_runner_fixture
+  local out
+  out=$(/usr/bin/ruby -I "$UG_REPO_ROOT/core/lib" -rservices -e '
+    spec = { "name" => "one", "as" => "agent", "commit" => "a" * 40, "argv" => ["/x"], "paths" => [] }
+    a = UG::Services.job_digest(spec); b = UG::Services.job_digest(spec.merge("sandbox" => false))
+    puts a == b ? "same" : "different"')
+  assert_eq different "$out" 'a changed sandbox choice restarts the running job'
 }

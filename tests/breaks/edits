@@ -3686,12 +3686,12 @@
 +      if false
 
 @ 47.50 core/lib/services.rb
--        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
-+        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+-        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(allow file-write*',
 
 @ 47.51 core/lib/services.rb
--        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
-+        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
+-        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
 
 @ 50.86 core/lib/services.rb
 -      when :invalid then owner_unsafe!(label, "#{label} is not valid JSON")
@@ -4925,8 +4925,8 @@
 +        out.write(buffer.strip + "\n".b)
 
 @ 60.39 core/lib/services.rb
--        lines = ['(version 1)', '(allow default)', '(deny network*)', '(deny file-write*)', '(allow file-write*',
-+        lines = ['(version 1)', '(allow default)', '(deny network*)', '(allow file-write*',
+-        lines = ['(version 1)', '(allow default)', '(deny file-write*)', '(allow file-write*',
++        lines = ['(version 1)', '(allow default)', '(allow file-write*',
 
 @ 60.40 core/lib/services.rb
 -        env = env.merge(confine['env']) if confine
@@ -6009,3 +6009,19 @@
 
 @ 74.7 core/lib/services.rb
 -        spec['secret_env'] = entry['secret_env'] if entry['secret_env'].is_a?(Hash) && !entry['secret_env'].empty?
+
+@ 76.1 core/lib/services.rb
+-          bad.call('sandbox is only for as: agent') unless as == 'agent'
++          as
+
+@ 76.2 core/lib/services.rb
+-        return nil if entry['sandbox'] == false
++        entry
+
+@ 76.3 core/lib/services.rb
+-        [65_537, 65_538].map { |key| Etc.confstr(key).to_s.chomp('/') }.select { |path| Paths.plain_absolute?(path) }
++        ['/private/tmp']
+
+@ 76.4 core/lib/services.rb
+-      data['sandbox'] = false if spec['sandbox'] == false
++      spec
