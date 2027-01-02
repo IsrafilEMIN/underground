@@ -79,7 +79,7 @@ ug_pf_anchor_rules() {
   all=$(ug_pf_anchors) || return 1
   ! grep -qxF -- "$1" <<<"$all"
 }
-ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
+ug_pf_normalize() { sed 's/port = /port /g; s/[[:space:]]*$//; s/ flags S\/SA keep state$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'; }
 ug_pf_rules_cover() {
   printf '%s\n' "$1" | awk -v p="$2" '{ line=$0; while (match(line, /port [=]*[ ]*[0-9]+(:[0-9]+)?/)) { s=substr(line,RSTART,RLENGTH); sub(/^port [=]*[ ]*/,"",s); if (s ~ /:/) { split(s,a,":"); if (p>=a[1] && p<=a[2]) f=1 } else if (s==p) f=1; line=substr(line,RSTART+RLENGTH) } } END { exit !f }'
 }

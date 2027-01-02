@@ -17,7 +17,7 @@ EOF
 }
 
 normalize_rules() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
+  sed 's/port = /port /g; s/[[:space:]]*$//; s/ flags S\/SA keep state$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
 }
 
 contains() {

@@ -33,7 +33,7 @@ rules() {
 RULES
 }
 normalize() {
-  sed 's/port = /port /g; s/[[:space:]]*$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
+  sed 's/port = /port /g; s/[[:space:]]*$//; s/ flags S\/SA keep state$//; s/ keep state$//' | sed '/^[[:space:]]*$/d'
 }
 case $root in /*) ;; *) printf 'ug-firewall: root must be an absolute folder\n' >&2; exit 64 ;; esac
 case /$root/ in */../*) printf 'ug-firewall: root must not hold ..\n' >&2; exit 64 ;; esac

@@ -333,7 +333,7 @@ elsif a[0]=='-q' && a[1]=='-a' && a[3]=='-f'
   exit 1 if File.exist?("#{st}/pf_load_fail")
   lines=File.read(a[4]).lines.map(&:chomp).reject(&:empty?)
   lines.pop if File.exist?("#{st}/pf_verify_fail")
-  lines=lines.map{|l| l=l.sub(/port (\d+)/,'port = \1'); l.start_with?('pass') ? "#{l} keep state" : l}
+  lines=lines.map{|l| l=l.sub(/port (\d+)/,'port = \1'); next l unless l.start_with?('pass'); l.include?('proto udp') ? "#{l} keep state" : "#{l} flags S/SA keep state"}
   if lines.empty? then db['anchors'].delete(a[2]) else db['anchors'][a[2]]=lines end
   File.write("#{st}/pf.json", JSON.generate(db)); exit 0
 elsif a[0]=='-a' && a[2]=='-sr'
@@ -1693,6 +1693,9 @@ t_40_47() {
   assert_eq '' "$(ug_pf_anchor_rules com.apple/missing)" 'a missing anchor holds no rules'
   ug_pf_anchor_rules com.apple/missing || fail 'a missing anchor is no read failure'
   assert_eq 'pass in quick proto udp from any to any port 8378' "$(printf 'pass in quick proto udp from any to any port = 8378 keep state\n' | ug_pf_normalize)" 'the form of the real pfctl equals our rule'
+  assert_eq 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port 22' "$(printf 'pass in quick inet proto tcp from 100.64.0.0/10 to 100.64.0.0/10 port = 22 flags S/SA keep state\n' | ug_pf_normalize)" 'real pfctl adds TCP flags to a pass rule; they are not part of our rule'
+  assert_eq 'pass in quick on lo0 all' "$(printf 'pass in quick on lo0 all flags S/SA keep state\n' | ug_pf_normalize)" 'real pfctl adds TCP flags to a pass-all rule'
+  assert_eq 'block return in quick all' "$(printf 'block return in quick all\n' | ug_pf_normalize)" 'a block rule is printed as written'
   : >"$CA_ST/pf_list_fail"
   if ug_pf_anchor_rules com.apple/missing; then fail 'an unreadable list is a read failure'; fi
   ug_root_preflight >"$CA_T/list.out" 2>&1 || rc=$?
